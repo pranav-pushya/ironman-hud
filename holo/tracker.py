@@ -1,0 +1,151 @@
+#dev/creator=tubakhxn
+import math
+import os
+import threading
+import urllib.request
+import numpy as np
+import cv2
+
+MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
+             "hand_landmarker/float16/1/hand_landmarker.task")
+
+class OneEuro:
+    def __init__(self, mincutoff=1.0, beta=9.0, dcutoff=1.0):
+        self.mc, self.beta, self.dc = mincutoff, beta, dcutoff
+        self.x = None
+        self.dx = None
+        self.t = None
+
+    @staticmethod
+    def _a(dt, fc):
+        tau = 1.0 / (2 * math.pi * fc)
+        return 1.0 / (1.0 + tau / dt)
+
+    def reset(self):
+        self.x = None
+
+    def __call__(self, x, t):
+        if self.x is None:
+            self.x, self.dx, self.t = x.copy(), np.zeros_like(x), t
+            return x
+        dt = max(1e-3, t - self.t)
+        dx = (x - self.x) / dt
+        self.dx = self._a(dt, self.dc) * dx + (1 - self._a(dt, self.dc)) * self.dx
+        cutoff = self.mc + self.beta * np.abs(self.dx)
+        a = 1.0 / (1.0 + (1.0 / (2 * math.pi * cutoff)) / dt)
+        self.x = a * x + (1 - a) * self.x
+        self.t = t
+        return self.x.copy()
+
+class HandResult:
+    def __init__(self, lm, score, label):
+        self.lm = lm
+        self.score = score
+        self.label = label
+
+class HandTracker:
+    def __init__(self, model_dir, log=print, complexity=0):
+        self.log = log
+        self.backend = None
+        self._legacy = None
+        self._task = None
+        import mediapipe as mp
+        self.mp = mp
+        if hasattr(mp, "solutions") and hasattr(mp.solutions, "hands"):
+            self._legacy = mp.solutions.hands.Hands(
+                static_image_mode=False, max_num_hands=1, model_complexity=complexity,
+                min_detection_confidence=0.55, min_tracking_confidence=0.5)
+            self.backend = "mediapipe-solutions (bundled model)"
+        else:
+            self._init_tasks(model_dir)
+            self.backend = "mediapipe-tasks HandLandmarker"
+
+    def _init_tasks(self, model_dir):
+        from mediapipe.tasks import python as mpt
+        from mediapipe.tasks.python import vision
+        os.makedirs(model_dir, exist_ok=True)
+        path = os.path.join(model_dir, "hand_landmarker.task")
+        if not os.path.exists(path):
+            self.log("Downloading hand landmark model (one time, ~7 MB)...")
+            try:
+                tmp = path + ".part"
+                urllib.request.urlretrieve(MODEL_URL, tmp)
+                os.replace(tmp, path)
+            except Exception as e:
+                raise RuntimeError(
+                    "Could not download the hand model (%s).\nDownload it manually from:\n  %s\n"
+                    "and save it as:\n  %s" % (e, MODEL_URL, path))
+        opts = vision.HandLandmarkerOptions(
+            base_options=mpt.BaseOptions(model_asset_path=path),
+            running_mode=vision.RunningMode.VIDEO, num_hands=1,
+            min_hand_detection_confidence=0.55, min_tracking_confidence=0.5)
+        self._task = vision.HandLandmarker.create_from_options(opts)
+
+    def process(self, bgr, ts_ms):
+        h, w = bgr.shape[:2]
+        if w > 480:
+            bgr = cv2.resize(bgr, (480, int(h * 480 / w)), interpolation=cv2.INTER_AREA)
+        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        if self._legacy is not None:
+            rgb.flags.writeable = False
+            r = self._legacy.process(rgb)
+            if not r.multi_hand_landmarks:
+                return None
+            lm = np.array([[p.x, p.y] for p in r.multi_hand_landmarks[0].landmark], np.float32)
+            sc, lab = 0.9, ""
+            if r.multi_handedness:
+                c = r.multi_handedness[0].classification[0]
+                sc, lab = c.score, c.label
+            return HandResult(lm, float(sc), lab)
+        img = self.mp.Image(image_format=self.mp.ImageFormat.SRGB, data=rgb)
+        r = self._task.detect_for_video(img, int(ts_ms))
+        if not r.hand_landmarks:
+            return None
+        lm = np.array([[p.x, p.y] for p in r.hand_landmarks[0]], np.float32)
+        c = r.handedness[0][0]
+        return HandResult(lm, float(c.score), c.category_name)
+
+    def close(self):
+        try:
+            if self._legacy:
+                self._legacy.close()
+            if self._task:
+                self._task.close()
+        except Exception:
+            pass
+
+class AsyncTracker:
+
+    def __init__(self, tracker):
+        self.tr = tracker
+        self.cv = threading.Condition()
+        self.frame, self.ts, self.res, self.seq, self.run = None, 0, None, 0, True
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def submit(self, frame, ts_ms):
+        with self.cv:
+            self.frame, self.ts = frame, ts_ms
+            self.cv.notify()
+
+    def _loop(self):
+        while self.run:
+            with self.cv:
+                if self.frame is None:
+                    self.cv.wait(0.1)
+                f, ts, self.frame = self.frame, self.ts, None
+            if f is None:
+                continue
+            try:
+                r = self.tr.process(f, ts)
+            except Exception:
+                r = None
+            with self.cv:
+                self.res = r
+                self.seq += 1
+
+    def latest(self):
+        with self.cv:
+            return self.res, self.seq
+
+    def close(self):
+        self.run = False
