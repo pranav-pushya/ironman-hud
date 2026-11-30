@@ -115,7 +115,10 @@ def main():
     ap.add_argument("--dump-frames", type=str, default="", help="comma list of frame indexes to save as PNG")
     ap.add_argument("--background", action="store_true", help="run webcam volume gestures without a HUD window; Ctrl+C stops")
     ap.add_argument("--no-volume", action="store_true", help="disable system volume control")
+    ap.add_argument("--helmet-preview", action="store_true", help="display the rotating 3D shell sample")
     args = ap.parse_args()
+    if args.background and args.helmet_preview:
+        ap.error("--helmet-preview needs video output or the HUD window")
     if args.background and (args.video or args.out or args.show or args.no_volume):
         ap.error("--background requires webcam volume control; do not combine it with --video, --out, --show or --no-volume")
 
@@ -183,7 +186,16 @@ def main():
             overlay = VolumeOverlay()
         except (ImportError, OSError) as error:
             print("Volume overlay unavailable:", error, flush=True)
+    preview = None
     try:
+        if args.helmet_preview:
+            try:
+                from holo.helmet.preview import ShellPreview
+                preview = ShellPreview(W, H)
+            except (ImportError, RuntimeError) as error:
+                print("Helmet preview unavailable:", error)
+                print(r"Install with .\.venv\Scripts\python.exe -m pip install -r requirements-helmet.txt")
+                return 1
         while True:
             ok, frame = src.read()
             if not ok or frame is None:
@@ -249,7 +261,8 @@ def main():
             out = None
             if not args.background:
                 L = hud.render(t, hud_on, lm_on, extras)
-                out = comp.compose(frame, L, hud.alpha if hud_on else 0.0)
+                scene = preview.composite(frame, t) if preview else frame
+                out = comp.compose(scene, L, hud.alpha if hud_on else 0.0)
                 if live and not args.no_volume:
                     draw_volume_panel(out, volume)
             if writer:
@@ -286,6 +299,8 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        if preview:
+            preview.close()
         if overlay:
             overlay.close()
         if atr:

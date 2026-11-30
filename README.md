@@ -116,6 +116,18 @@ To start a new project from the files without forking, upload the folder to a ne
 
 ### Helmet foundation (Phase 1)
 
+Run the rotating 3D shell sample over your webcam from the project directory:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-helmet.txt
+.\run.bat --helmet-preview
+```
+
+The sample stays in the center while it rotates so you can inspect its depth,
+lighting and edges. It shares the HUD camera and appears in screenshots and
+video exports. Press **Q** or **Esc** in the window to exit. Face fitting and
+the headphone assembly animation are planned for later phases.
+
 The optional helmet is under `holo/helmet/`. It does not change the normal
 volume launcher. `model.py` defines poses, colors and animation states;
 `controller.py` is the shared activation/animation clock; `ports.py` defines
