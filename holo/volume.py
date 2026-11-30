@@ -145,8 +145,10 @@ class PinchVolumeControl:
         level = round(clamp(self.level + max(-step, min(step, desired - self.level))), 2)
         try:
             self.backend.set_level(level)
+            increasing = level > self.level
             self.level = level
             self._last_write = now
+            return increasing
         except Exception as error:
             self._fail(error)
 

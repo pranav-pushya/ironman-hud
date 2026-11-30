@@ -176,6 +176,13 @@ def main():
     conf, last_seq, n = 0.0, -1, 0
     from collections import deque
     lab_hist, face_inv = deque(maxlen=15), False
+    overlay = None
+    if volume:
+        try:
+            from holo.volume_overlay import VolumeOverlay
+            overlay = VolumeOverlay()
+        except (ImportError, OSError) as error:
+            print("Volume overlay unavailable:", error, flush=True)
     try:
         while True:
             ok, frame = src.read()
@@ -191,6 +198,8 @@ def main():
             t_prev = t
             if volume:
                 volume.tick(now)
+            if overlay:
+                overlay.tick(now)
 
             if live:
                 atr.submit(frame, int(now * 1000))
@@ -203,7 +212,14 @@ def main():
                     # Only fresh, confident landmarks may change system volume.
                     # HUD grace/smoothing must never prolong a lost gesture.
                     points = res.lm * np.array([W, H], np.float32) if res is not None and res.score >= 0.55 else None
-                    volume.update(points, now, H)
+                    increasing = volume.update(points, now, H)
+                    if overlay and increasing is not None:
+                        try:
+                            overlay.show(volume.level, increasing, volume.muted, now)
+                        except OSError as error:
+                            print("Volume overlay unavailable:", error, flush=True)
+                            overlay.close()
+                            overlay = None
                 if res is not None:
                     lost_since, present = None, True
                     target = filt(res.lm * np.array([W, H], np.float32), t)
@@ -270,6 +286,8 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        if overlay:
+            overlay.close()
         if atr:
             atr.close()
         src.release()

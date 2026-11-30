@@ -53,6 +53,10 @@ volume for the current default output (speakers/headphones), not just this app.
    to decrease it. The panel says `ADJUSTING` when engaged.
 4. Release the pinch to stop. Pinch again to adjust from the current level.
 
+Each gesture adjustment shows a cyan bar with the direction and percentage near
+the bottom of the active display. It works over desktop apps in either launch
+mode and fades after 1.5 seconds. Clicks pass through to the app underneath.
+
 The gesture starts from your current volume, with a small movement dead zone.
 Losing tracking stops adjustment immediately; stale tracking times out after
 0.25 seconds. Muting stays under your control: the gesture preserves the device's
