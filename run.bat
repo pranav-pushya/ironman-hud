@@ -14,7 +14,7 @@ if not defined PYEXE (
 )
 if not defined PYEXE (
   echo [ERROR] Python 3.10-3.12 not found. Install it from https://www.python.org/downloads/
-  echo         (tick "Add python.exe to PATH"). MediaPipe has no wheels for 3.13+.
+  echo         Tick "Add python.exe to PATH". MediaPipe has no wheels for 3.13+.
   pause
   exit /b 1
 )
@@ -24,12 +24,13 @@ if not exist ".venv\Scripts\python.exe" (
   if errorlevel 1 ( echo [ERROR] venv creation failed & pause & exit /b 1 )
 )
 call ".venv\Scripts\activate.bat"
-if not exist ".venv\deps_ok.flag" (
-  echo Installing dependencies (first run only, a few minutes)...
+fc /b requirements.txt ".venv\installed-requirements.txt" >nul 2>&1
+if errorlevel 1 (
+  echo Installing dependencies for the first run; this may take a few minutes...
   python -m pip install --upgrade pip
   python -m pip install -r requirements.txt
   if errorlevel 1 ( echo [ERROR] Dependency install failed. Check internet connection. & pause & exit /b 1 )
-  echo ok> ".venv\deps_ok.flag"
+  copy /y requirements.txt ".venv\installed-requirements.txt" >nul
 )
-python main.py %*
+python -B main.py %*
 if errorlevel 1 pause

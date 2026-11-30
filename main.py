@@ -20,6 +20,7 @@ from holo.fx import Compositor, text, CYAN, dim
 from holo.gestures import GestureRecognizer
 from holo.hud import HandHUD
 from holo.tracker import HandTracker, OneEuro, AsyncTracker
+from holo.volume import WindowsVolume, PinchVolumeControl, draw_volume_panel
 
 class Camera:
 
@@ -112,12 +113,27 @@ def main():
     ap.add_argument("--no-mirror", action="store_true", help="do not mirror the webcam image")
     ap.add_argument("--max-frames", type=int, default=0)
     ap.add_argument("--dump-frames", type=str, default="", help="comma list of frame indexes to save as PNG")
+    ap.add_argument("--background", action="store_true", help="run webcam volume gestures without a HUD window; Ctrl+C stops")
+    ap.add_argument("--no-volume", action="store_true", help="disable system volume control")
     args = ap.parse_args()
+    if args.background and (args.video or args.out or args.show or args.no_volume):
+        ap.error("--background requires webcam volume control; do not combine it with --video, --out, --show or --no-volume")
 
     live = args.video is None
-    headless = bool(args.out) and not args.show
+    headless = args.background or (bool(args.out) and not args.show)
     mirror = live and not args.no_mirror
     win = None
+    volume = None
+    if live and not args.no_volume:
+        try:
+            volume = PinchVolumeControl(WindowsVolume())
+            print("Volume gestures ON: pinch thumb + index for a moment, then move up/down. Release to stop.", flush=True)
+        except Exception as error:
+            print("[WARNING] Volume control unavailable: %s\nRun run.bat to install audio dependencies." % error, flush=True)
+            if args.background:
+                return 1
+    if args.background:
+        print("Background mode: webcam stays active. Press Ctrl+C in this console to stop.", flush=True)
     W, H = args.width, args.height
     if not headless:
         from holo.display import open_window
@@ -140,11 +156,11 @@ def main():
         print("[ERROR] No frames available.")
         return 1
     H0, W0 = f0.shape[:2]
-    sc = min(1.0, 960.0 / W0)
+    sc = min(1.0, (480.0 if args.background else 960.0) / W0)
     W, H = int(W0 * sc) // 2 * 2, int(H0 * sc) // 2 * 2
     splash(win, W, H, "Building interface...", 0.9)
 
-    comp, hud = Compositor(W, H), HandHUD(W, H)
+    comp, hud = (None, None) if args.background else (Compositor(W, H), HandHUD(W, H))
     filt, rec = OneEuro(), GestureRecognizer()
     atr = AsyncTracker(tracker) if live else None
     writer = None
@@ -173,6 +189,8 @@ def main():
             t = (n / src.fps) if not live else now
             dt = 1 / 30.0 if t_prev is None else max(1e-3, min(0.2, t - t_prev))
             t_prev = t
+            if volume:
+                volume.tick(now)
 
             if live:
                 atr.submit(frame, int(now * 1000))
@@ -181,6 +199,11 @@ def main():
                 res, seq = tracker.process(frame, int(t * 1000)), n
             if seq != last_seq:
                 last_seq = seq
+                if volume:
+                    # Only fresh, confident landmarks may change system volume.
+                    # HUD grace/smoothing must never prolong a lost gesture.
+                    points = res.lm * np.array([W, H], np.float32) if res is not None and res.score >= 0.55 else None
+                    volume.update(points, now, H)
                 if res is not None:
                     lost_since, present = None, True
                     target = filt(res.lm * np.array([W, H], np.float32), t)
@@ -201,17 +224,21 @@ def main():
                 present, shown = False, None
                 filt.reset()
                 rec.reset()
-            if present and shown is not None:
+            if hud is not None and present and shown is not None:
                 shown = shown + (target - shown) * (1 - np.exp(-dt * 16.0))
                 hud.update(shown, rec.current, m, conf, True, dt, t)
-            else:
+            elif hud is not None:
                 hud.update(None, "NONE", None, 0, False, dt, t)
 
-            L = hud.render(t, hud_on, lm_on, extras)
-            out = comp.compose(frame, L, hud.alpha if hud_on else 0.0)
+            out = None
+            if not args.background:
+                L = hud.render(t, hud_on, lm_on, extras)
+                out = comp.compose(frame, L, hud.alpha if hud_on else 0.0)
+                if live and not args.no_volume:
+                    draw_volume_panel(out, volume)
             if writer:
                 writer.write(out)
-            if n in dump:
+            if n in dump and out is not None:
                 cv2.imwrite(os.path.join(ROOT, "captures", "frame_%04d.png" % n), out)
             if win:
                 k, closed = win.show(out)
@@ -231,11 +258,15 @@ def main():
                     p = os.path.join(ROOT, "captures", time.strftime("holo_%Y%m%d_%H%M%S.png"))
                     cv2.imwrite(p, out)
                     print("Saved", p)
+                elif k in (ord("v"), ord("V")) and volume:
+                    volume.toggle()
             n += 1
             fps += (1.0 / max(1e-4, time.perf_counter() - last) - fps) * 0.1
             last = time.perf_counter()
             if args.max_frames and n >= args.max_frames:
                 break
+            if args.background:
+                time.sleep(max(0.0, 1.0 / 30.0 - (time.perf_counter() - now)))
     except KeyboardInterrupt:
         pass
     finally:
