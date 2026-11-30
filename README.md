@@ -1,13 +1,21 @@
 # ironman-hud
 
-An extensible sci-fi HUD for computer vision, gesture recognition, and interactive controls. The current version includes webcam hand tracking and optional Windows volume control, with room for more interactions.
+Control your Windows volume with hand gestures through an Iron Man-inspired holographic HUD. Your webcam tracks your hand: pinch your thumb and index finger, hold briefly, then move your hand up or down to change the system volume.
 
-## UI credits
+**Current focus: gesture-based volume control.** `ironman-hud` is intended to grow into a broader interactive HUD with more controls over time. Volume control is the first implemented system interaction.
 
-Original holographic HUD UI by [tubakhxn](https://github.com/tubakhxn): `dev/creator=tubakhxn`.
-Based on [Holographic Hand Tracking HUD](https://github.com/tubakhxn/holo-hand-tracking-hud). The original MIT license and copyright notice are included in `LICENSE`.
+## What it does now
 
-Real-time webcam hand tracking with a palm-anchored sci-fi holographic interface: rotating cyan rings, a spinning orange plasma orb, orange finger energy paths, joint markers and a thumb-angle gauge with a degree readout. Everything is computed live from 21 hand landmarks.
+- Adjusts the Windows master volume for your current speakers or headphones using a pinch-and-drag gesture.
+- Tracks 21 hand landmarks in real time using MediaPipe and a webcam.
+- Displays a palm-anchored holographic HUD and a volume panel showing the current level and gesture state.
+- Supports background volume control without a HUD window, so you can use gestures while working in other apps.
+- Requires a deliberate pinch hold before adjusting volume, stops when you release or tracking is lost, and preserves the device's mute setting.
+- Lets you pause volume gestures with **V** or run the visual HUD alone with `--no-volume`.
+
+## Holographic HUD
+
+The interface includes rotating cyan rings, a spinning orange plasma orb, orange finger energy paths, joint markers, and a thumb-angle gauge. The original HUD UI is credited below.
 
 ## How the outer circles work
 
@@ -105,9 +113,19 @@ To start a new project from the files without forking, upload the folder to a ne
 - `main.py` entry point, webcam and video loop
 - `holo/tracker.py` MediaPipe hand landmark tracking
 - `holo/gestures.py` gestures and hand metrics
+- `holo/volume.py` Windows audio access, pinch-and-drag volume control, and volume panel
 - `holo/hud.py` the HUD drawing
 - `holo/fx.py` drawing helpers and glow compositing
 - `holo/display.py` window handling
+- `run.bat` setup and HUD launcher
+- `run-background.bat` background volume-control launcher
+- `tests/test_volume.py` volume gesture behavior checks
+
+## UI credits
+
+Original holographic HUD UI by [tubakhxn](https://github.com/tubakhxn): `dev/creator=tubakhxn`.
+
+This project builds on [Holographic Hand Tracking HUD](https://github.com/tubakhxn/holo-hand-tracking-hud), adding Windows volume control and background operation. The original MIT license and copyright notice are preserved in [LICENSE](LICENSE).
 
 ## Related reading (Wikipedia)
 
