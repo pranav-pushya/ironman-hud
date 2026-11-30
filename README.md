@@ -114,6 +114,38 @@ To start a new project from the files without forking, upload the folder to a ne
 
 ## Project layout
 
+### Helmet foundation (Phase 1)
+
+The optional helmet is under `holo/helmet/`. It does not change the normal
+volume launcher. `model.py` defines poses, colors and animation states;
+`controller.py` is the shared activation/animation clock; `ports.py` defines
+the future tracker, input and renderer boundaries. Voice and earcup inputs
+are not implemented yet.
+
+Run the read-only camera/hand/HUD baseline from the repository:
+
+```powershell
+.\.venv\Scripts\python.exe -m holo.helmet.benchmark --camera 0 --frames 120 --report captures/baseline.json
+```
+
+Omit `--camera 0` for synthetic frames. This check does not change system
+volume or save camera images. It measures the existing async hand pipeline
+and HUD compositing without a display window. It reports fresh inference
+results separately from detections; zero detections does not verify a live
+hand gesture. Audio state is read before/after when the endpoint is available.
+
+On the development machine, two 120-frame camera runs at 960x540 measured
+6.17 and 6.87 loop FPS (HUD composition mean 150.23 and 135.34 ms).
+Both produced fresh inference results and preserved audio state; neither
+observed a hand. These are baseline measurements, not final helmet FPS.
+Existing volume behavior is checked separately with:
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+### Existing components
+
 - `main.py` entry point, webcam and video loop
 - `holo/tracker.py` MediaPipe hand landmark tracking
 - `holo/gestures.py` gestures and hand metrics

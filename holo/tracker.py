@@ -120,7 +120,8 @@ class AsyncTracker:
         self.tr = tracker
         self.cv = threading.Condition()
         self.frame, self.ts, self.res, self.seq, self.run = None, 0, None, 0, True
-        threading.Thread(target=self._loop, daemon=True).start()
+        self.thread = threading.Thread(target=self._loop, daemon=True)
+        self.thread.start()
 
     def submit(self, frame, ts_ms):
         with self.cv:
