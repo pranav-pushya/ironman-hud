@@ -1,23 +1,12 @@
-"""Transient, click-through Windows volume indicator on the active monitor."""
+"""Transient, click-through volume indicator on the active Windows monitor."""
 import ctypes as c
 from ctypes import wintypes as w
-
-from PIL import Image, ImageDraw, ImageFont
+import tkinter as tk
+from PIL import Image, ImageDraw, ImageFont, ImageTk
 
 
 class MonitorInfo(c.Structure):
-    _fields_ = [("size", w.DWORD), ("monitor", w.RECT), ("work", w.RECT), ("flags", w.DWORD)]
-
-
-class BitmapHeader(c.Structure):
-    _fields_ = [("size", w.DWORD), ("width", w.LONG), ("height", w.LONG),
-                ("planes", w.WORD), ("depth", w.WORD), ("compression", w.DWORD),
-                ("image_size", w.DWORD), ("xppm", w.LONG), ("yppm", w.LONG),
-                ("colors", w.DWORD), ("important", w.DWORD)]
-
-
-class Blend(c.Structure):
-    _fields_ = [(field, w.BYTE) for field in ("operation", "flags", "opacity", "use_alpha")]
+    _fields_ = [('size', w.DWORD), ('monitor', w.RECT), ('work', w.RECT), ('flags', w.DWORD)]
 
 
 def bind(dll, name, result, *args):
@@ -26,105 +15,101 @@ def bind(dll, name, result, *args):
     return function
 
 
-user = c.WinDLL("user32", use_last_error=True)
-gdi = c.WinDLL("gdi32", use_last_error=True)
-create = bind(user, "CreateWindowExW", w.HWND, w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD,
-              c.c_int, c.c_int, c.c_int, c.c_int, w.HWND, w.HMENU, w.HINSTANCE, c.c_void_p)
-position = bind(user, "SetWindowPos", w.BOOL, w.HWND, w.HWND, c.c_int, c.c_int, c.c_int, c.c_int, w.UINT)
-present = bind(user, "UpdateLayeredWindow", w.BOOL, w.HWND, w.HDC, c.POINTER(w.POINT),
-               c.POINTER(w.SIZE), w.HDC, c.POINTER(w.POINT), w.DWORD, c.POINTER(Blend), w.DWORD)
-foreground = bind(user, "GetForegroundWindow", w.HWND)
-monitor_for = bind(user, "MonitorFromWindow", w.HANDLE, w.HWND, w.DWORD)
-monitor_info = bind(user, "GetMonitorInfoW", w.BOOL, w.HANDLE, c.POINTER(MonitorInfo))
-make_dc = bind(gdi, "CreateCompatibleDC", w.HDC, w.HDC)
-make_bitmap = bind(gdi, "CreateDIBSection", w.HBITMAP, w.HDC, c.POINTER(BitmapHeader),
-                   w.UINT, c.POINTER(c.c_void_p), w.HANDLE, w.DWORD)
-select = bind(gdi, "SelectObject", w.HANDLE, w.HDC, w.HANDLE)
-delete_dc = bind(gdi, "DeleteDC", w.BOOL, w.HDC)
-delete_bitmap = bind(gdi, "DeleteObject", w.BOOL, w.HANDLE)
-show_window = bind(user, "ShowWindow", w.BOOL, w.HWND, c.c_int)
-destroy = bind(user, "DestroyWindow", w.BOOL, w.HWND)
-peek = bind(user, "PeekMessageW", w.BOOL, c.POINTER(w.MSG), w.HWND, w.UINT, w.UINT, w.UINT)
-dispatch = bind(user, "DispatchMessageW", c.c_ssize_t, c.POINTER(w.MSG))
+user = c.WinDLL('user32', use_last_error=True)
+foreground = bind(user, 'GetForegroundWindow', w.HWND)
+monitor_for = bind(user, 'MonitorFromWindow', w.HANDLE, w.HWND, w.DWORD)
+monitor_info = bind(user, 'GetMonitorInfoW', w.BOOL, w.HANDLE, c.POINTER(MonitorInfo))
+position = bind(user, 'SetWindowPos', w.BOOL, w.HWND, w.HWND, c.c_int, c.c_int, c.c_int, c.c_int, w.UINT)
+set_dpi_context = bind(user, 'SetThreadDpiAwarenessContext', c.c_void_p, c.c_void_p)
+parent = bind(user, 'GetParent', w.HWND, w.HWND)
+get_style = bind(user, 'GetWindowLongPtrW', c.c_ssize_t, w.HWND, c.c_int)
+set_style = bind(user, 'SetWindowLongPtrW', c.c_ssize_t, w.HWND, c.c_int, c.c_ssize_t)
 
 
 class VolumeOverlay:
     width, height = 320, 80
-    # LAYERED | TRANSPARENT | TOOLWINDOW | NOACTIVATE
-    styles = 0x00080000 | 0x20 | 0x80 | 0x08000000
 
     def __init__(self):
-        self.label = ImageFont.truetype("segoeui.ttf", 17)
-        self.number = ImageFont.truetype("seguisb.ttf", 24)
-        self.hwnd = create(self.styles, "STATIC", "Gesture volume", 0x80000000,
-                           0, 0, self.width, self.height, None, None, None, None)
-        if not self.hwnd:
-            raise c.WinError(c.get_last_error())
-        self.expires = 0
-        self.dc = make_dc(None)
-        self.bits = c.c_void_p()
-        header = BitmapHeader(size=c.sizeof(BitmapHeader), width=self.width, height=-self.height,
-                              planes=1, depth=32)
-        self.bitmap = make_bitmap(self.dc, c.byref(header), 0, c.byref(self.bits), None, 0)
-        self.original = select(self.dc, self.bitmap) if self.dc and self.bitmap else None
-        if not self.original:
-            error = c.WinError(c.get_last_error())
+        self.label_font = ImageFont.truetype('segoeui.ttf', 17)
+        self.number_font = ImageFont.truetype('seguisb.ttf', 24)
+        # Background mode has no other GUI initialization for display scaling.
+        self.previous_dpi_context = set_dpi_context(-4)
+        self.root = None
+        try:
+            self.root = tk.Tk()
+            self.root.withdraw()
+            self.root.title('Gesture volume')
+            self.root.overrideredirect(True)
+            self.root.attributes('-topmost', True)
+            self.root.attributes('-transparentcolor', 'black')
+            self.label = tk.Label(self.root, borderwidth=0, background='black')
+            self.label.pack()
+            self.root.geometry('%dx%d' % (self.width, self.height))
+            self.root.update_idletasks()
+            self.hwnd = parent(self.root.winfo_id()) or self.root.winfo_id()
+            # TOOLWINDOW | TRANSPARENT | NOACTIVATE
+            set_style(self.hwnd, -20, get_style(self.hwnd, -20) | 0x80 | 0x20 | 0x08000000)
+            self.expires = 0
+            self.image = None
+        except Exception:
             self.close()
-            raise error
-        self.location = w.POINT()
-        self.message = w.MSG()
-
-    def _present(self, alpha):
-        # Windows composites this surface directly, even without a GUI event loop.
-        if not present(self.hwnd, None, c.byref(self.location), c.byref(w.SIZE(self.width, self.height)),
-                       self.dc, c.byref(w.POINT()), 0, c.byref(Blend(0, 0, alpha, 1)), 2):
-            raise c.WinError(c.get_last_error())
+            raise
 
     def show(self, level, increasing, muted, now):
-        percent = round(100 * level)
-        image = Image.new("RGBA", (self.width, self.height))
+        level = max(0.0, min(1.0, level))
+        image = Image.new('RGB', (self.width, self.height))
         draw = ImageDraw.Draw(image)
-        draw.rounded_rectangle((0, 0, 319, 79), 16, fill="#101c24", outline="#416775")
-        accent = "#39dcf1"
-        title = "Volume up" if increasing else "Volume down"
-        draw.text((20, 27), title + ("  ·  Muted" if muted else ""), font=self.label,
-                  fill="#ecf5f7", anchor="lm")
-        draw.text((300, 27), f"{percent}%", font=self.number, fill=accent, anchor="rm")
-        draw.rounded_rectangle((20, 54, 299, 62), 4, fill="#384951")
+        draw.rounded_rectangle((0, 0, 319, 79), 16, fill='#101c24', outline='#416775')
+        accent = '#39dcf1'
+        title = 'Volume up' if increasing else 'Volume down'
+        draw.text((20, 27), title + ('  ·  Muted' if muted else ''), font=self.label_font,
+                  fill='#ecf5f7', anchor='lm')
+        draw.text((300, 27), f'{round(level * 100)}%', font=self.number_font, fill=accent, anchor='rm')
+        draw.rounded_rectangle((20, 54, 299, 62), 4, fill='#384951')
         pixels = round(280 * level)
         if pixels:
             draw.rounded_rectangle((20, 54, 19 + pixels, 62), min(4, pixels // 2), fill=accent)
-        pixels = image.tobytes("raw", "BGRA")
-        c.memmove(self.bits, pixels, len(pixels))
+        self._display(image, now)
+
+    def show_media(self, now):
+        image = Image.new('RGB', (self.width, self.height))
+        draw = ImageDraw.Draw(image)
+        draw.rounded_rectangle((0, 0, 319, 79), 16, fill='#101c24', outline='#416775')
+        draw.text((20, 25), 'Play / pause', font=self.number_font, fill='#39dcf1', anchor='lm')
+        draw.text((20, 57), 'Media command sent', font=self.label_font, fill='#ecf5f7', anchor='lm')
+        self._display(image, now)
+
+    def _display(self, image, now):
+        self.image = ImageTk.PhotoImage(image, master=self.root)
+        self.label.configure(image=self.image)
         info = MonitorInfo(size=c.sizeof(MonitorInfo))
         if not monitor_info(monitor_for(foreground(), 1), c.byref(info)):
             raise c.WinError(c.get_last_error())
         area = info.work
         x = (area.left + area.right - self.width) // 2
-        self.location = w.POINT(x, area.bottom - self.height - 28)
-        self._present(255)
-        if not position(self.hwnd, -1, x, area.bottom - self.height - 28,
-                        self.width, self.height, 0x0050):  # TOPMOST, SHOWWINDOW | NOACTIVATE
+        y = area.bottom - self.height - 28
+        self.root.attributes('-alpha', 1.0)
+        self.root.update_idletasks()
+        self.root.deiconify()
+        if not position(self.hwnd, -1, x, y, self.width, self.height, 0x0050):
             raise c.WinError(c.get_last_error())
         self.expires = now + 1.5
 
     def tick(self, now):
-        # Service this window without consuming the camera HUD's keyboard events.
-        while peek(c.byref(self.message), self.hwnd, 0, 0, 1):
-            dispatch(c.byref(self.message))
+        # Tk services the overlay even when no OpenCV window is present.
+        self.root.update()
         if self.expires:
             remaining = self.expires - now
             if remaining <= 0:
-                show_window(self.hwnd, 0)
+                self.root.withdraw()
                 self.expires = 0
-            elif remaining < 0.25:
-                self._present(round(255 * remaining / 0.25))
+            else:
+                position(self.hwnd, -1, 0, 0, 0, 0, 0x0013)
+                self.root.attributes('-alpha', min(1.0, remaining / 0.25))
 
     def close(self):
-        if self.original:
-            select(self.dc, self.original)
-        if self.bitmap:
-            delete_bitmap(self.bitmap)
-        if self.dc:
-            delete_dc(self.dc)
-        destroy(self.hwnd)
+        if self.root is not None:
+            self.root.destroy()
+            self.root = None
+        if self.previous_dpi_context:
+            set_dpi_context(self.previous_dpi_context)

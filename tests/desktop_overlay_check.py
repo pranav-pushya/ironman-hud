@@ -7,7 +7,6 @@ from holo.volume_overlay import VolumeOverlay, foreground, user, w
 
 
 def main():
-    user.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
     panel = VolumeOverlay()
     try:
         original_focus = foreground()
