@@ -68,6 +68,12 @@ class DesktopGestureTests(unittest.TestCase):
         self.feed("PEACE", 8)
         self.assertEqual(self.feed("FIST", 30, mute=False), [])
 
+    def test_two_click_targets_and_volume_gesture_are_distinct(self):
+        self.assertEqual(self.feed("LEFT", 15), [("left_click", None)])
+        self.feed("PEACE", 8)
+        self.assertEqual(self.feed("RIGHT", 15), [("right_click", None)])
+        self.feed("PEACE", 8)
+        self.assertEqual(self.feed("VOLUME", 25), [])
 
 
 
