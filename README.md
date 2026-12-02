@@ -135,7 +135,7 @@ Processing prerecorded videos never changes device volume.
 
 ## Play/pause with two fingers
 
-Hold up **index and middle fingers** in a peace sign with the ring and little
+Hold **index and middle fingers still** in a peace sign with the ring and little
 fingers folded for **0.6 seconds**. Playback toggles once. Lower the two fingers
 or show an open palm for at least **0.35 seconds**, then repeat to toggle again.
 Keeping the sign raised triggers once. Losing sight of the hand also keeps
@@ -159,21 +159,43 @@ press **D** in the webcam HUD to toggle desktop controls. The regular background
 launcher also accepts `--desktop`. Pinch volume, fist mute and peace-sign
 playback work in the regular launchers.
 
+The floating status card shows the pose the camera sees and tells you when to
+hold, move or release. Action results appear in the same card. If the pose is
+unclear or cropped, show one full hand with the wrist and fingertips in view.
+An empty camera view stays quiet. Camera state changes show once in background
+mode and appear in the HUD while the feed is blocked. If the webcam reports its
+privacy shutter state, the app shows it directly. A sustained, nearly black feed
+shows **Camera looks covered** when shutter reporting is unavailable.
+To practice without changing your laptop settings, stop the running launcher
+and double-click `run-gesture-check.bat`. It shows the camera and recognized
+actions while keeping Windows controls untouched.
+
 | Gesture | What it does |
 | --- | --- |
 | Closed fist for 1 second | Toggle Windows mute |
-| Thumbs up or down for about ⅔ second | Raise or lower screen brightness by about 10 percentage points |
+| Steady thumbs up or down for about ⅔ second, then keep holding | Raise or lower screen brightness in steps until you open your palm, lower your hand, or reach the display limit |
 | Point with your index finger and move | Move the pointer relative to where it is. Lower your finger to reposition your hand. |
+| Raise index and middle together, then move them up or down | Scroll in that direction in the foreground app or active browser tab. Start moving before holding still for play/pause. |
 | Touch thumb to middle fingertip | Left-click. Keep the pinch away from your palm and hold briefly. |
-| Touch thumb to ring fingertip | Right-click with the same brief hold |
+| Hold out only your thumb and little finger for about 0.2 seconds | Right-click. A thumb-to-ring pinch still works. |
 | Open palm, swipe left or right | Switch between running apps, grouped by their executable |
 | Open palm, push toward the webcam | Minimize the foreground window. Keep your palm facing the camera and centered as you push. |
 | Raise index, middle and ring fingers and hold still | Open Windows Task View after about 0.85 seconds |
 | Raise the same three fingers and swipe left or right | Cycle individual windows, including multiple windows of the same app |
 
-Return to a neutral hand pose briefly between commands. Brightness uses the
+Form the pose and steady your hand for a moment before moving the pointer,
+scrolling, swiping or pushing. For swipes, move sideways by about a palm width.
+For clicks and mute, hold the pose steady until the command fires.
+Keep the volume pinch steady before moving your hand up or down.
+Between swipes and right-clicks, relax your hand or
+take it out of view for half a second. Brightness uses the
 display's Windows brightness interface, typically available on a laptop's
 built-in panel. Keep the app running to use gestures over other apps.
+
+For scrolling, start with the hand visible and move the two fingers vertically
+by roughly half a palm width. Lower them to reset. Scrolling goes to the focused
+window even if the pointer is over another app, and does not change tabs.
+After scrolling, release the two-finger pose before using play/pause.
 
 ## Keys
 
@@ -182,11 +204,13 @@ built-in panel. Keep the app running to use gestures over other apps.
 ## Options
 
 - `python main.py --camera 1` use another webcam
-- `python main.py --quality 1` more accurate but slower hand model
+- `--quality 1` use the more accurate hand model (default in desktop and practice mode)
+- `--quality 0` use the faster model if tracking is slow
 - `python main.py --video clip.mp4 --out result.mp4` render a video file without a webcam
 - `--show`, `--no-mirror`, `--width`, `--height`
 - `--background` webcam gestures without the HUD window
 - `--desktop` enable mouse, window and brightness gestures
+- `--gesture-check` open the webcam preview to practice without sending system actions
 - `--no-volume` disable system volume control
 - `--no-media` disable peace-sign play/pause control
 

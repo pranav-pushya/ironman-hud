@@ -51,9 +51,9 @@ class VolumeOverlay:
             set_style(self.hwnd, -20, get_style(self.hwnd, -20) | 0x80 | 0x20 | 0x08000000)
             self.expires = 0
             self.image = None
-        except Exception:
+        except (OSError, tk.TclError) as error:
             self.close()
-            raise
+            raise OSError(str(error)) from error
 
     def show(self, level, increasing, muted, now):
         level = max(0.0, min(1.0, level))
@@ -78,41 +78,57 @@ class VolumeOverlay:
         image = Image.new('RGB', (self.width, self.height))
         draw = ImageDraw.Draw(image)
         draw.rounded_rectangle((0, 0, 319, 79), 16, fill='#101c24', outline='#416775')
-        draw.text((20, 25), title, font=self.number_font, fill='#39dcf1', anchor='lm')
-        draw.text((20, 57), detail, font=self.label_font, fill='#ecf5f7', anchor='lm')
+        title_font = self._fit_font(draw, title, self.number_font)
+        detail_font = self._fit_font(draw, detail, self.label_font)
+        draw.text((20, 25), title, font=title_font, fill='#39dcf1', anchor='lm')
+        draw.text((20, 57), detail, font=detail_font, fill='#ecf5f7', anchor='lm')
         self._display(image, now)
 
+    def _fit_font(self, draw, value, font):
+        width = draw.textlength(value, font=font)
+        available = self.width - 40
+        return font if width <= available else font.font_variant(size=int(font.size * available / width))
+
     def _display(self, image, now):
-        self.image = ImageTk.PhotoImage(image, master=self.root)
-        self.label.configure(image=self.image)
+        try:
+            self.image = ImageTk.PhotoImage(image, master=self.root)
+            self.label.configure(image=self.image)
+            self.root.attributes('-alpha', 1.0)
+            self.root.update_idletasks()
+            self.root.deiconify()
+        except tk.TclError as error:
+            raise OSError(str(error)) from error
         info = MonitorInfo(size=c.sizeof(MonitorInfo))
         if not monitor_info(monitor_for(foreground(), 1), c.byref(info)):
             raise c.WinError(c.get_last_error())
         area = info.work
         x = (area.left + area.right - self.width) // 2
         y = area.bottom - self.height - 28
-        self.root.attributes('-alpha', 1.0)
-        self.root.update_idletasks()
-        self.root.deiconify()
         if not position(self.hwnd, -1, x, y, self.width, self.height, 0x0050):
             raise c.WinError(c.get_last_error())
         self.expires = now + 1.5
 
     def tick(self, now):
         # Tk services the overlay even when no OpenCV window is present.
-        self.root.update()
-        if self.expires:
-            remaining = self.expires - now
-            if remaining <= 0:
-                self.root.withdraw()
-                self.expires = 0
-            else:
-                position(self.hwnd, -1, 0, 0, 0, 0, 0x0013)
-                self.root.attributes('-alpha', min(1.0, remaining / 0.25))
+        try:
+            self.root.update()
+            if self.expires:
+                remaining = self.expires - now
+                if remaining <= 0:
+                    self.root.withdraw()
+                    self.expires = 0
+                else:
+                    position(self.hwnd, -1, 0, 0, 0, 0, 0x0013)
+                    self.root.attributes('-alpha', min(1.0, remaining / 0.25))
+        except tk.TclError as error:
+            raise OSError(str(error)) from error
 
     def close(self):
         if self.root is not None:
-            self.root.destroy()
+            try:
+                self.root.destroy()
+            except tk.TclError:
+                pass
             self.root = None
         if self.previous_dpi_context:
             set_dpi_context(self.previous_dpi_context)
