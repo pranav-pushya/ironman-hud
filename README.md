@@ -2,7 +2,65 @@
 
 Control your Windows volume with hand gestures through an Iron Man-inspired holographic HUD. Your webcam tracks your hand: pinch your thumb and index finger, hold briefly, then move your hand up or down to change the system volume.
 
-**Current focus: gesture-based volume control.** `ironman-hud` is intended to grow into a broader interactive HUD with more controls over time. Volume control is the first implemented system interaction.
+The HUD supports gesture-based Windows volume control and an optional face-tracked 3D helmet.
+
+## Wear the helmet
+
+After the normal first-time setup, install the 3D renderer once and launch the HUD:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-helmet.txt
+.\run.bat --helmet
+```
+
+Face the webcam. Any of these actions deploys the helmet or retracts it once closed:
+
+- Press **J** in the HUD window.
+- Say **“Jarvis”** on Windows after the terminal reports that the microphone is ready.
+  The installed Windows speech recognizer listens locally on the default microphone.
+  Use `--no-helmet-voice` to leave the microphone off.
+- Tap **your right earcup twice** with your index finger in view of the webcam.
+  Lift your finger visibly clear of the cup between taps and after the second tap.
+  The gesture follows your physical right ear in either mirror setting.
+
+Over 1.4 seconds the right
+ear guard extends and the black side armor covers the headphones. The jaw
+seats, the cheek plates swing inward to meet at the nose, and the hinged
+brow closes over the eye sockets. The lenses light from the temples inward
+after the brow locks.
+The Windows preview plays mechanical cues. Add `--no-helmet-sound` to mute them.
+Press **C** in the focused window to switch between **Brushed Silver** and
+**Black Chrome**. To start in chrome, run
+`run.bat --helmet --faceplate black-chrome`.
+
+The helmet follows head turns, tilt and distance throughout the movement.
+**G** shows the fit controls and marks each earcup center with your physical
+right or left side, including in mirror mode. Hide the shell with J to check
+those marks against the actual earcups.
+
+With fit controls visible, **Tab** selects a dimension or offset. **[** and
+**]** adjust it. Set the shell width and height facing forward, then turn
+sideways to check depth. Use the ear span and offsets to align the crosses.
+**K** saves your settings to `captures/helmet-fit.json` for the next run.
+Dimensions use the face model's approximate centimetre scale. To use another
+profile, pass `--helmet-fit path/to/profile.json`.
+
+Pose estimation uses the installed MediaPipe face mesh on the unmirrored image
+and the same camera projection as the 3D shell. The filter smooths small motions,
+holds a missing observation for up to 150 ms, then hides the shell until the face
+returns. The face shape and earcup offsets are estimates.
+
+The original [helmet asset](holo/helmet/assets/helmet.glb) opens in Blender.
+Its panels follow the three-quarter design contours. The ear guards, cheek
+plates, brow and neck bands move independently. The two finishes use the
+design sheet's sampled metal highlights and pick up reflections from the room.
+Regenerate the mesh
+from the repository root with `.\.venv\Scripts\python.exe tools/build_helmet.py`.
+Video input and headless recording deploy the helmet on the first tracked face.
+The built-in MP4 writer saves picture only. Rebuild the live sound cues with
+`.\.venv\Scripts\python.exe tools/build_helmet_sounds.py`.
+Voice and earcup input are enabled in the interactive webcam helmet preview.
+File playback and unattended recording use the automatic deployment described above.
 
 ## What it does now
 
@@ -11,7 +69,7 @@ Control your Windows volume with hand gestures through an Iron Man-inspired holo
 - Displays a palm-anchored holographic HUD and a volume panel showing the current level and gesture state.
 - Supports background volume control without a HUD window, so you can use gestures while working in other apps.
 - Requires a deliberate pinch hold before adjusting volume, stops when you release or tracking is lost, and preserves the device's mute setting.
-- Lets you pause volume gestures with **V** or run the visual HUD alone with `--no-volume`.
+- Lets you pause volume gestures with **V** or run the visual HUD alone with `--no-volume --no-media`.
 
 ## Holographic HUD
 
@@ -72,8 +130,27 @@ keep it running and keep the webcam available. To stop, restore the console and
 press **Ctrl+C**, or close that console. Run one instance at a time.
 
 The launcher installs new dependencies when `requirements.txt` changes. Use
-`run.bat --no-volume` for the original HUD without device volume control.
+`run.bat --no-volume --no-media` for a visual-only HUD.
 Processing prerecorded videos never changes device volume.
+
+## Play/pause with two fingers
+
+Hold up **index and middle fingers** in a peace sign with the ring and little
+fingers folded for **0.6 seconds**. Playback toggles once. Lower the two fingers
+or show an open palm for at least **0.35 seconds**, then repeat to toggle again.
+Keeping the sign raised triggers once. Losing sight of the hand also keeps
+the gesture latched until a visible release, preventing accidental repeats.
+
+This works in both `run.bat` and `run-background.bat`. A floating **Play / pause**
+confirmation appears when the command is sent. Windows routes the standard media
+play/pause key to its selected media player, such as Spotify, a browser media
+session for YouTube or Netflix, or a local player that supports media keys.
+With several players open, Windows selects the recipient. Start playback in the
+intended player first. Player support and browser media-key settings determine
+whether a particular app responds.
+
+Use `--no-media` to disable this gesture. Use `--no-volume --no-media` for a
+visual-only HUD. Prerecorded video processing sends no media commands.
 
 ## Keys
 
@@ -87,6 +164,7 @@ Processing prerecorded videos never changes device volume.
 - `--show`, `--no-mirror`, `--width`, `--height`
 - `--background` webcam volume control without the HUD window
 - `--no-volume` disable system volume control
+- `--no-media` disable peace-sign play/pause control
 
 ## Fork it
 
@@ -114,6 +192,48 @@ To start a new project from the files without forking, upload the folder to a ne
 
 ## Project layout
 
+### Helmet foundation (Phase 1)
+
+Run the rotating 3D shell sample over your webcam from the project directory:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-helmet.txt
+.\run.bat --helmet-preview
+```
+
+The sample stays in the center while it rotates so you can inspect its depth,
+lighting and edges. It shares the HUD camera and appears in screenshots and
+video exports. Press **Q** or **Esc** in the window to exit.
+
+The optional helmet is under `holo/helmet/`. It does not change the normal
+volume launcher. `model.py` defines poses, colors and animation states;
+`controller.py` handles activation and animation timing for all three inputs.
+`voice.py` listens for Jarvis, and `earcup.py` checks fingertip motion against the fitted right earcup.
+
+Run the read-only camera/hand/HUD baseline from the repository:
+
+```powershell
+.\.venv\Scripts\python.exe -m holo.helmet.benchmark --camera 0 --frames 120 --report captures/baseline.json
+```
+
+Omit `--camera 0` for synthetic frames. This check does not change system
+volume or save camera images. It measures the existing async hand pipeline
+and HUD compositing without a display window. It reports fresh inference
+results separately from detections; zero detections does not verify a live
+hand gesture. Audio state is read before/after when the endpoint is available.
+
+On the development machine, two 120-frame camera runs at 960x540 measured
+6.17 and 6.87 loop FPS (HUD composition mean 150.23 and 135.34 ms).
+Both produced fresh inference results and preserved audio state; neither
+observed a hand. These are baseline measurements, not final helmet FPS.
+Existing volume behavior is checked separately with:
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+### Existing components
+
 - `main.py` entry point, webcam and video loop
 - `holo/tracker.py` MediaPipe hand landmark tracking
 - `holo/gestures.py` gestures and hand metrics
@@ -126,6 +246,10 @@ To start a new project from the files without forking, upload the folder to a ne
 - `tests/test_volume.py` volume gesture behavior checks
 
 ## UI credits
+
+The 12 reference landmark positions in `holo/helmet/tracking.py` are from
+MediaPipe's [canonical face model](https://github.com/google-ai-edge/mediapipe/blob/master/mediapipe/modules/face_geometry/data/canonical_face_model.obj),
+distributed under the [Apache License 2.0](LICENSE-mediapipe).
 
 Original holographic HUD UI by [tubakhxn](https://github.com/tubakhxn): `dev/creator=tubakhxn`.
 

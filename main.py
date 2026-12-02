@@ -4,6 +4,7 @@ import os
 import sys
 import threading
 import time
+from pathlib import Path
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
@@ -21,6 +22,7 @@ from holo.gestures import GestureRecognizer
 from holo.hud import HandHUD
 from holo.tracker import HandTracker, OneEuro, AsyncTracker
 from holo.volume import WindowsVolume, PinchVolumeControl, draw_volume_panel
+from holo.media import WindowsMedia, PeaceMediaControl
 
 class Camera:
 
@@ -41,6 +43,7 @@ class Camera:
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         self.cap, self.frame, self.ok, self.lock = cap, None, True, threading.Lock()
         self.fresh = False
+        self.on_frame = None
         threading.Thread(target=self._run, daemon=True).start()
         t0 = time.time()
         while self.frame is None and time.time() - t0 < 6:
@@ -56,6 +59,9 @@ class Camera:
                 fails = 0
                 with self.lock:
                     self.frame, self.fresh = f, True
+                    on_frame = self.on_frame
+                if on_frame is not None:
+                    on_frame(f, time.perf_counter())
             else:
                 fails += 1
                 time.sleep(0.01)
@@ -113,25 +119,44 @@ def main():
     ap.add_argument("--no-mirror", action="store_true", help="do not mirror the webcam image")
     ap.add_argument("--max-frames", type=int, default=0)
     ap.add_argument("--dump-frames", type=str, default="", help="comma list of frame indexes to save as PNG")
-    ap.add_argument("--background", action="store_true", help="run webcam volume gestures without a HUD window; Ctrl+C stops")
+    ap.add_argument("--background", action="store_true", help="run webcam volume/media gestures without a HUD window; Ctrl+C stops")
     ap.add_argument("--no-volume", action="store_true", help="disable system volume control")
+    ap.add_argument("--no-media", action="store_true", help="disable peace-sign play/pause gestures")
+    ap.add_argument("--no-helmet-sound", action="store_true", help="mute the live helmet movement sounds")
+    ap.add_argument("--no-helmet-voice", action="store_true", help="leave the microphone off in live helmet mode")
+    modes = ap.add_mutually_exclusive_group()
+    modes.add_argument("--helmet-preview", action="store_true", help="display the rotating 3D shell sample")
+    modes.add_argument("--helmet", action="store_true", help="wear the 3D helmet (J toggles, C changes finish, G adjusts fit)")
+    ap.add_argument("--faceplate", choices=("brushed-silver", "black-chrome"), default="brushed-silver",
+                    help="starting faceplate finish in helmet mode")
+    ap.add_argument("--helmet-fit", type=Path, default=Path(ROOT) / "captures" / "helmet-fit.json",
+                    help="local fit settings for --helmet")
     args = ap.parse_args()
-    if args.background and (args.video or args.out or args.show or args.no_volume):
-        ap.error("--background requires webcam volume control; do not combine it with --video, --out, --show or --no-volume")
+    if args.background and (args.helmet_preview or args.helmet):
+        ap.error("helmet modes need video output or the HUD window")
+    if args.background and (args.video or args.out or args.show or (args.no_volume and args.no_media)):
+        ap.error("--background requires webcam gestures; omit video/output options and enable volume or media control")
 
     live = args.video is None
     headless = args.background or (bool(args.out) and not args.show)
     mirror = live and not args.no_mirror
     win = None
     volume = None
+    media = None
+    if live and not args.no_media:
+        try:
+            media = PeaceMediaControl(WindowsMedia())
+            print("Media gestures ON: hold index + middle up for 0.6s, then lower fingers before repeating.", flush=True)
+        except OSError as error:
+            print("[WARNING] Media control unavailable:", error, flush=True)
     if live and not args.no_volume:
         try:
             volume = PinchVolumeControl(WindowsVolume())
             print("Volume gestures ON: pinch thumb + index for a moment, then move up/down. Release to stop.", flush=True)
         except Exception as error:
             print("[WARNING] Volume control unavailable: %s\nRun run.bat to install audio dependencies." % error, flush=True)
-            if args.background:
-                return 1
+    if args.background and volume is None and media is None:
+        return 1
     if args.background:
         print("Background mode: webcam stays active. Press Ctrl+C in this console to stop.", flush=True)
     W, H = args.width, args.height
@@ -162,7 +187,8 @@ def main():
 
     comp, hud = (None, None) if args.background else (Compositor(W, H), HandHUD(W, H))
     filt, rec = OneEuro(), GestureRecognizer()
-    atr = AsyncTracker(tracker) if live else None
+    interactive_helmet = args.helmet and live and not headless
+    atr = AsyncTracker(tracker, keep_samples=interactive_helmet) if live else None
     writer = None
     if args.out:
         writer = cv2.VideoWriter(args.out, cv2.VideoWriter_fourcc(*"mp4v"), getattr(src, "fps", 30.0), (W, H))
@@ -177,19 +203,44 @@ def main():
     from collections import deque
     lab_hist, face_inv = deque(maxlen=15), False
     overlay = None
-    if volume:
+    if volume or media:
         try:
             from holo.volume_overlay import VolumeOverlay
             overlay = VolumeOverlay()
         except (ImportError, OSError) as error:
             print("Volume overlay unavailable:", error, flush=True)
+    preview = None
+    fitted = None
     try:
+        if args.helmet_preview or args.helmet:
+            try:
+                if args.helmet:
+                    from holo.helmet.session import FittedHelmet
+                    fitted = FittedHelmet(W, H, args.helmet_fit, args.faceplate,
+                                          sound=live and not headless and os.name == "nt" and not args.no_helmet_sound,
+                                          auto_deploy=not live or headless, earcup=interactive_helmet,
+                                          voice=interactive_helmet and os.name == "nt" and not args.no_helmet_voice)
+                    print("Helmet ready. J deploys/retracts, C changes the faceplate, G shows fit controls.")
+                    if interactive_helmet:
+                        # Feed the same hand tracker from camera capture so a tap
+                        # and its release can both be observed between HUD frames.
+                        src.on_frame = lambda image, at: atr.submit(image, int(at*1000), mirror=mirror)
+                        print("Double-tap your right earcup with your index finger to toggle the helmet.")
+                else:
+                    from holo.helmet.preview import ShellPreview
+                    preview = ShellPreview(W, H)
+            except (ImportError, RuntimeError, OSError, ValueError) as error:
+                print("Helmet preview unavailable:", error)
+                if isinstance(error, ImportError):
+                    print(r"Install with .\.venv\Scripts\python.exe -m pip install -r requirements-helmet.txt")
+                return 1
         while True:
             ok, frame = src.read()
             if not ok or frame is None:
                 break
             if frame.shape[1] != W or frame.shape[0] != H:
                 frame = cv2.resize(frame, (W, H), interpolation=cv2.INTER_AREA)
+            raw = frame
             if mirror:
                 frame = cv2.flip(frame, 1)
             now = time.perf_counter()
@@ -198,20 +249,25 @@ def main():
             t_prev = t
             if volume:
                 volume.tick(now)
+            if media:
+                media.tick(now)
             if overlay:
                 overlay.tick(now)
 
-            if live:
+            hand_samples = ()
+            if interactive_helmet:
+                res, seq, hand_samples = atr.take_samples(mirror)
+            elif live:
                 atr.submit(frame, int(now * 1000))
                 res, seq = atr.latest()
             else:
                 res, seq = tracker.process(frame, int(t * 1000)), n
             if seq != last_seq:
                 last_seq = seq
+                points = res.lm * np.array([W, H], np.float32) if res is not None and res.score >= 0.55 else None
                 if volume:
                     # Only fresh, confident landmarks may change system volume.
                     # HUD grace/smoothing must never prolong a lost gesture.
-                    points = res.lm * np.array([W, H], np.float32) if res is not None and res.score >= 0.55 else None
                     increasing = volume.update(points, now, H)
                     if overlay and increasing is not None:
                         try:
@@ -220,6 +276,13 @@ def main():
                             print("Volume overlay unavailable:", error, flush=True)
                             overlay.close()
                             overlay = None
+                if media and media.update(points, now) and overlay:
+                    try:
+                        overlay.show_media(now)
+                    except OSError as error:
+                        print("Media overlay unavailable:", error, flush=True)
+                        overlay.close()
+                        overlay = None
                 if res is not None:
                     lost_since, present = None, True
                     target = filt(res.lm * np.array([W, H], np.float32), t)
@@ -249,9 +312,21 @@ def main():
             out = None
             if not args.background:
                 L = hud.render(t, hud_on, lm_on, extras)
-                out = comp.compose(frame, L, hud.alpha if hud_on else 0.0)
+                hud_alpha = hud.alpha if hud_on else 0.0
+                if fitted:
+                    # The HUD uses display coordinates; the face and armor use
+                    # raw camera coordinates. Put the HUD behind the metal.
+                    layer = cv2.flip(L, 1) if mirror else L
+                    background = comp.compose(raw, layer, hud_alpha)
+                    scene = fitted.composite(raw, t, background=background, hand_samples=hand_samples)
+                    out = cv2.flip(scene, 1) if mirror else scene
+                else:
+                    scene = preview.composite(frame, t) if preview else frame
+                    out = comp.compose(scene, L, hud_alpha)
                 if live and not args.no_volume:
                     draw_volume_panel(out, volume)
+                if fitted:
+                    fitted.controls.draw(out, fitted.pose, mirror)
             if writer:
                 writer.write(out)
             if n in dump and out is not None:
@@ -260,6 +335,8 @@ def main():
                 k, closed = win.show(out)
                 if closed or k in (27, ord("q"), ord("Q")):
                     break
+                if fitted and k >= 0:
+                    fitted.key(k, time.perf_counter() if live else t)
                 if k in (ord("h"), ord("H")):
                     hud_on = not hud_on
                 elif k in (ord("l"), ord("L")):
@@ -286,6 +363,12 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        if interactive_helmet:
+            src.on_frame = None
+        if fitted:
+            fitted.close()
+        if preview:
+            preview.close()
         if overlay:
             overlay.close()
         if atr:

@@ -1,7 +1,11 @@
 #dev/creator=tubakhxn
+from __future__ import annotations
+
 import math
 import os
 import threading
+from collections import deque
+from typing import NamedTuple
 import urllib.request
 import numpy as np
 import cv2
@@ -114,17 +118,28 @@ class HandTracker:
         except Exception:
             pass
 
+class HandSample(NamedTuple):
+    timestamp: float
+    result: HandResult | None
+    mirrored: bool
+
+
 class AsyncTracker:
 
-    def __init__(self, tracker):
+    def __init__(self, tracker, *, keep_samples=False):
         self.tr = tracker
         self.cv = threading.Condition()
         self.frame, self.ts, self.res, self.seq, self.run = None, 0, None, 0, True
-        threading.Thread(target=self._loop, daemon=True).start()
+        self.mirror = self.result_mirrored = False
+        self.samples = deque(maxlen=32) if keep_samples else None
+        self.thread = threading.Thread(target=self._loop, daemon=True)
+        self.thread.start()
 
-    def submit(self, frame, ts_ms):
+    def submit(self, frame, ts_ms, *, mirror=False):
         with self.cv:
-            self.frame, self.ts = frame, ts_ms
+            if not self.run:
+                return
+            self.frame, self.ts, self.mirror = frame, ts_ms, mirror
             self.cv.notify()
 
     def _loop(self):
@@ -132,20 +147,35 @@ class AsyncTracker:
             with self.cv:
                 if self.frame is None:
                     self.cv.wait(0.1)
-                f, ts, self.frame = self.frame, self.ts, None
+                f, ts, mirror, self.frame = self.frame, self.ts, self.mirror, None
             if f is None:
                 continue
             try:
-                r = self.tr.process(f, ts)
+                r = self.tr.process(cv2.flip(f, 1) if mirror else f, ts)
             except Exception:
                 r = None
             with self.cv:
                 self.res = r
+                self.result_mirrored = mirror
+                if self.samples is not None:
+                    self.samples.append(HandSample(ts/1000., r, mirror))
                 self.seq += 1
+                self.cv.notify_all()
 
     def latest(self):
         with self.cv:
             return self.res, self.seq
 
+    def take_samples(self, mirror):
+        with self.cv:
+            batch = list(self.samples)
+            self.samples.clear()
+            result = self.res if self.result_mirrored == mirror else None
+            return result, self.seq, batch
+
     def close(self):
-        self.run = False
+        with self.cv:
+            self.run = False
+            self.frame = None
+            self.cv.notify()
+        self.thread.join()
