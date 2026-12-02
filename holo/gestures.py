@@ -9,6 +9,17 @@ NAMES = {"OPEN": "OPEN PALM", "FIST": "CLOSED FIST", "POINT": "POINTING", "PEACE
 def _d(a, b):
     return float(np.hypot(*(a - b)))
 
+
+def palm_size(points):
+    return max(_d(points[0], points[9]), 1.25 * _d(points[5], points[17]), 1.0)
+
+
+def extended_fingers(points):
+    wrist = points[0]
+    return tuple(_d(points[tip], wrist) > 1.12 * _d(points[pip], wrist)
+                 for tip, pip in ((8, 6), (12, 10), (16, 14), (20, 18)))
+
+
 class Metrics:
     pass
 
@@ -26,9 +37,7 @@ class GestureRecognizer:
 
     def _raw(self, p, P):
         w = p[0]
-        ext = []
-        for tip, pip in ((8, 6), (12, 10), (16, 14), (20, 18)):
-            ext.append(_d(p[tip], w) > _d(p[pip], w) * 1.12)
+        ext = extended_fingers(p)
         index, middle, ring, pinky = ext
         thumb_ext = _d(p[4], p[17]) > _d(p[3], p[17]) * 1.04 and _d(p[4], p[5]) > 0.42 * P
         self.thumb_ext = bool(thumb_ext)
@@ -49,8 +58,13 @@ class GestureRecognizer:
             return "FIST"
         return "NONE"
 
+    def classify(self, p):
+        """Classify one observation without retaining a gesture after release."""
+        P = palm_size(p)
+        return self._raw(p, P)
+
     def update(self, p):
-        P = max(_d(p[0], p[9]), 1.25 * _d(p[5], p[17]), 1.0)
+        P = palm_size(p)
         raw = self._raw(p, P)
         self.hist.append(raw)
         cand, n = Counter(self.hist).most_common(1)[0]
