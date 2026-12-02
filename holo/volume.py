@@ -1,6 +1,7 @@
 """Windows master volume and an intentional pinch-and-drag gesture."""
-import math
 import os
+
+from .gestures import SteadyHold, _d, palm_center, palm_size, volume_pinch
 
 
 def clamp(value):
@@ -44,6 +45,28 @@ class WindowsVolume:
         self._endpoint.SetMasterVolumeLevelScalar(clamp(level), None)
 
 
+class PreviewVolume:
+    """In-memory audio endpoint for practicing gestures without system input."""
+    def __init__(self):
+        self.level = 0.5
+        self.muted = False
+
+    def refresh(self):
+        return False
+
+    def get_level(self):
+        return self.level
+
+    def set_level(self, level):
+        self.level = level
+
+    def get_mute(self):
+        return self.muted
+
+    def set_mute(self, muted):
+        self.muted = muted
+
+
 class PinchVolumeControl:
     HOLD_SECONDS = 0.35
     SAMPLE_TIMEOUT = 0.25
@@ -59,12 +82,15 @@ class PinchVolumeControl:
         self._last_poll = None
         self._last_write = None
         self._last_sample = None
+        self._hold = SteadyHold()
         self.reset()
 
     def reset(self):
-        self._pinch_since = None
-        self._anchor_y = None
-        self._previous_y = None
+        self._hold.reset()
+        self._anchor = None
+        self._previous = None
+        self._size = None
+        self._vertical_intent = False
         self._anchor_level = None
         self.state = "READY"
 
@@ -103,52 +129,53 @@ class PinchVolumeControl:
             except Exception as error:
                 self._fail(error)
 
-    @staticmethod
-    def _distance(a, b):
-        return math.hypot(float(a[0] - b[0]), float(a[1] - b[1]))
-
     def update(self, points, now, frame_height):
         self.tick(now)
         if points is None or not self.enabled or not self.available:
             self.reset()
             return
         self._last_sample = now
-        palm = max(self._distance(points[0], points[9]),
-                   1.25 * self._distance(points[5], points[17]), 1.0)
-        pinch = self._distance(points[4], points[8]) / palm
-        # Hysteresis avoids flickering. A curled index/fist must not engage it.
-        threshold = 0.42 if self._pinch_since is not None else 0.28
-        extended = (self._distance(points[8], points[0]) > 0.9 * palm
-                    and self._distance(points[8], points[5]) > 0.35 * palm)
-        if not extended or pinch >= threshold:
+        palm = palm_size(points)
+        if not volume_pinch(points, palm, engaged=self._anchor is not None):
             self.reset()
             return
-        y = float(points[4][1] + points[8][1]) / (2.0 * frame_height)
-        if self._pinch_since is None:
-            self._pinch_since = now
+        # Moving the pinch itself should not change volume if the palm stays put.
+        center = palm_center(points)
+        if self._anchor is None:
             self.state = "HOLD"
-            return
-        if now - self._pinch_since < self.HOLD_SECONDS:
-            return
-        if self._anchor_y is None:
+            if self._hold.observe(center, palm, now, .18) < self.HOLD_SECONDS:
+                return
             try:
                 self.level = self.backend.get_level()
             except Exception as error:
                 self._fail(error)
                 return
-            self._anchor_y = self._previous_y = y
+            self._anchor = self._previous = center
+            self._size = palm
             self._anchor_level = self.level
             self._last_write = now
         self.state = "ADJUSTING"
-        if abs(y - self._previous_y) > 0.16:
+        if (_d(center, self._previous) > min(.16 * frame_height, .95 * self._size)
+                or not .75 * self._size <= palm <= 1.32 * self._size):
             # A sudden tracker jump or a different hand needs a fresh hold.
             self.reset()
             return
-        self._previous_y = y
+        self._previous = center
         elapsed = now - self._last_write
         if elapsed < self.WRITE_INTERVAL:
             return
-        desired = clamp(self._anchor_level + (self._anchor_y - y) * 2.0)
+        dx, dy = center - self._anchor
+        if abs(dx) > .7 * self._size and abs(dx) > abs(dy):
+            self.reset()
+            return
+        dead_zone = max(.13 * self._size, .01 * frame_height)
+        if not self._vertical_intent and abs(dy) < dead_zone:
+            return
+        if abs(dy) < .8 * abs(dx):
+            return
+        self._vertical_intent = True
+        travel = dy if abs(dy) >= dead_zone else 0.
+        desired = clamp(self._anchor_level - travel / frame_height * 2.0)
         if abs(desired - self.level) < 0.02:
             return
         # Limit motion-driven changes to 80 percentage points per second.

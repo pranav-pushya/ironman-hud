@@ -3,7 +3,7 @@ import ctypes
 from ctypes import wintypes
 import os
 
-from .gestures import GestureRecognizer
+from .gestures import GestureRecognizer, SteadyHold, palm_size, two_finger_position
 
 
 class KeyboardInput(ctypes.Structure):
@@ -58,24 +58,34 @@ class PeaceMediaControl:
         self.backend = backend
         self.log = log
         self.recognizer = GestureRecognizer()
-        self._holding_since = None
+        self._hold = SteadyHold()
         self._released_since = None
         self._last_sample = None
         self._latched = False
+        self.failed = False
+
+    @property
+    def latched(self):
+        return self._latched
 
     def tick(self, now):
         if self._last_sample is not None and now - self._last_sample > self.SAMPLE_TIMEOUT:
-            self._holding_since = self._released_since = None
+            self._hold.reset()
+            self._released_since = None
 
-    def update(self, points, now):
+    def update(self, points, now, *, scrolling=False, peace_pose=None):
+        self.failed = False
         self.tick(now)
         self._last_sample = now
         if points is None:
             # Occlusion is not a deliberate release. Keep the one-shot latch.
-            self._holding_since = self._released_since = None
+            self._hold.reset()
+            self._released_since = None
             return False
-        if self.recognizer.classify(points) != "PEACE":
-            self._holding_since = None
+        if peace_pose is None:
+            peace_pose = self.recognizer.classify(points) == "PEACE"
+        if not peace_pose:
+            self._hold.reset()
             if self._released_since is None:
                 self._released_since = now
             if now - self._released_since >= self.RELEASE_SECONDS:
@@ -84,9 +94,11 @@ class PeaceMediaControl:
         self._released_since = None
         if self._latched:
             return False
-        if self._holding_since is None:
-            self._holding_since = now
-        if now - self._holding_since < self.HOLD_SECONDS:
+        if scrolling:
+            self._hold.reset()
+            return False
+        center, scale = two_finger_position(points), palm_size(points)
+        if self._hold.observe(center, scale, now, .12) < self.HOLD_SECONDS:
             return False
         self._latched = True
         try:
@@ -94,5 +106,6 @@ class PeaceMediaControl:
             self.log("Play/pause media command sent.")
             return True
         except OSError as error:
+            self.failed = True
             self.log("[WARNING] Media control unavailable: %s" % error)
             return False

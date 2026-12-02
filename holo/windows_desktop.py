@@ -2,7 +2,9 @@
 import ctypes as c
 from ctypes import wintypes as w
 import os
+from queue import Empty, Queue
 import subprocess
+from threading import Thread
 import time
 
 from .media import Input
@@ -10,6 +12,7 @@ from .media import Input
 
 BRIGHTNESS_SCRIPT = r"""
 $ErrorActionPreference = 'Stop'
+function Set-BrightnessStep([int]$step) {
 $monitors = @(
     Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightness |
     Where-Object Active
@@ -20,9 +23,9 @@ $methods = Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightnessMe
     Where-Object InstanceName -EQ $screen.InstanceName | Select-Object -First 1
 if (!$methods) { throw 'Windows found no brightness controls for the active screen.' }
 $current = [int]$screen.CurrentBrightness
-$target = [Math]::Max(0, [Math]::Min(100, $current + STEP))
+$target = [Math]::Max(0, [Math]::Min(100, $current + $step))
 $levels = @($screen.Level | Where-Object {
-    ($_ -gt $current -and STEP -gt 0) -or ($_ -lt $current -and STEP -lt 0)
+    ($_ -gt $current -and $step -gt 0) -or ($_ -lt $current -and $step -lt 0)
 })
 if ($levels.Count) {
     $target = $levels | Sort-Object { [Math]::Abs([int]$_ - $target) } | Select-Object -First 1
@@ -42,15 +45,30 @@ if ($target -ne $current) {
         $applied = (Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightness |
             Where-Object InstanceName -EQ $screen.InstanceName | Select-Object -First 1).CurrentBrightness
         if ($null -ne $applied -and $applied -ne $current) {
-            Write-Output $applied
-            exit
+            return "VALUE:$applied"
         }
         Start-Sleep -Milliseconds 80
     }
     throw 'The display did not report a brightness change.'
 }
-Write-Output $target
+return "LIMIT:$target"
+}
+
+while ($null -ne ($line = [Console]::ReadLine())) {
+    if ($line -notin @('10', '-10')) { continue }
+    try {
+        [Console]::WriteLine((Set-BrightnessStep ([int]$line)))
+    } catch {
+        [Console]::WriteLine('ERROR:' + ($_.Exception.Message -replace '[\r\n]+', ' '))
+    }
+}
 """
+
+
+def read_brightness_results(stream, results):
+    with stream:
+        for line in stream:
+            results.put(line.strip())
 
 
 def bind(dll, name, result, *args):
@@ -60,6 +78,8 @@ def bind(dll, name, result, *args):
 
 
 class WindowsDesktop:
+    SHELL_WINDOWS = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}
+
     def __init__(self):
         if os.name != "nt":
             raise OSError("Desktop gestures require Windows.")
@@ -73,6 +93,11 @@ class WindowsDesktop:
         self.is_minimized = bind(user, "IsIconic", w.BOOL, w.HWND)
         self.visible = bind(user, "IsWindowVisible", w.BOOL, w.HWND)
         self.get_title_size = bind(user, "GetWindowTextLengthW", c.c_int, w.HWND)
+        self.window_at = bind(user, "WindowFromPoint", w.HWND, w.POINT)
+        self.ancestor = bind(user, "GetAncestor", w.HWND, w.HWND, w.UINT)
+        self.client_rect = bind(user, "GetClientRect", w.BOOL, w.HWND, c.POINTER(w.RECT))
+        self.client_to_screen = bind(user, "ClientToScreen", w.BOOL, w.HWND, c.POINTER(w.POINT))
+        self.get_class = bind(user, "GetClassNameW", c.c_int, w.HWND, w.LPWSTR, c.c_int)
         self.get_window = bind(user, "GetWindow", w.HWND, w.HWND, w.UINT)
         self.get_style = bind(user, "GetWindowLongW", w.LONG, w.HWND, c.c_int)
         self.get_window_process = bind(user, "GetWindowThreadProcessId", w.DWORD, w.HWND, c.POINTER(w.DWORD))
@@ -91,6 +116,9 @@ class WindowsDesktop:
         self.app_order = []
         self.remainder = (0., 0.)
         self.brightness = None
+        self.brightness_results = None
+        self.brightness_pending = None
+        self.brightness_blocked = None
         self.brightness_started = 0.
 
     @staticmethod
@@ -125,6 +153,54 @@ class WindowsDesktop:
         down.data.mouse.flags, up.data.mouse.flags = (0x0008, 0x0010) if right else (0x0002, 0x0004)
         self.send(down, up)
 
+    def scroll_foreground(self, steps):
+        """Deliver wheel movement inside the foreground app and preserve cursor position."""
+        active = self.foreground()
+        if not active or self.modifier_down():
+            return False
+        rect = w.RECT()
+        if not self.client_rect(active, c.byref(rect)):
+            return False
+        inside = None
+        for x, y in ((.50, .55), (.35, .55), (.65, .55), (.50, .70)):
+            point = w.POINT(rect.left + int(x * (rect.right - rect.left)),
+                            rect.top + int(y * (rect.bottom - rect.top)))
+            if self.client_to_screen(active, c.byref(point)):
+                hovered = self.window_at(point)
+                if hovered and (hovered == active or self.ancestor(hovered, 2) == active):
+                    inside = point
+                    break
+        cursor = w.POINT()
+        if inside is None or not self.get_cursor(c.byref(cursor)) or self.foreground() != active:
+            return False
+        wheel = Input()
+        wheel.data.mouse.flags = 0x0800  # MOUSEEVENTF_WHEEL
+        wheel.data.mouse.data = c.c_uint32(steps * 120).value
+        if cursor.x == inside.x and cursor.y == inside.y:
+            self.send(wheel)
+            return True
+        # Native Chromium wheel handling requires real input. Batch aim, scroll
+        # and restore so Windows won't interleave physical input between them.
+        origin_x, origin_y, width, height = (self.screen_metric(index) for index in (76, 77, 78, 79))
+        if width <= 0 or height <= 0:
+            return False
+
+        def move(point):
+            event = Input()
+            event.data.mouse.flags = 0xE001  # ABSOLUTE | VIRTUALDESK | MOVE_NOCOALESCE | MOVE
+            event.data.mouse.x = int((point.x - origin_x + .5) * 65536 / width)
+            event.data.mouse.y = int((point.y - origin_y + .5) * 65536 / height)
+            return event
+
+        if self.foreground() != active:
+            return False
+        try:
+            self.send(move(inside), wheel, move(cursor))
+        except OSError:
+            self.set_cursor(cursor.x, cursor.y)
+            raise
+        return True
+
     def move_pointer(self, delta):
         dx, dy = delta
         # Relative motion allows the hand to re-center with the finger lowered.
@@ -142,6 +218,11 @@ class WindowsDesktop:
         hwnd = self.foreground()
         if not hwnd or not self.get_title_size(hwnd) or not self.show_window(hwnd, 6):
             raise OSError("No foreground window could be minimized.")
+        deadline = time.monotonic() + .15
+        while not self.is_minimized(hwnd):
+            if time.monotonic() >= deadline:
+                raise OSError("Windows did not confirm that the window was minimized.")
+            time.sleep(.01)
 
     def _app_key(self, hwnd):
         pid = w.DWORD()
@@ -166,6 +247,14 @@ class WindowsDesktop:
             explicit_app = style & 0x40000  # WS_EX_APPWINDOW
             ordinary = not (style & (0x80 | 0x08000000)) and not self.get_window(hwnd, 4)
             if (hwnd == active or explicit_app or ordinary) and self.visible(hwnd) and self.get_title_size(hwnd):
+                name = c.create_unicode_buffer(128)
+                self.get_class(hwnd, name, len(name))
+                if name.value in self.SHELL_WINDOWS:
+                    return True
+                pid = w.DWORD()
+                self.get_window_process(hwnd, c.byref(pid))
+                if pid.value == os.getpid() and hwnd != active:
+                    return True
                 cloaked = w.DWORD()
                 self.get_attribute(hwnd, 14, c.byref(cloaked), c.sizeof(cloaked))
                 if not cloaked.value:
@@ -198,51 +287,98 @@ class WindowsDesktop:
         else:
             target = self._next(self.window_order, windows, active, direction)
 
+        self._activate_target(target)
+
+    def _wait_for_foreground(self, target, seconds):
+        deadline = time.monotonic() + seconds
+        while True:
+            if self.foreground() == target:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(.01)
+
+    def _activate_target(self, target):
         if self.is_minimized(target):
             self.show_window(target, 9)  # SW_RESTORE
-        if self.activate(target):
+        # Activation and restore may complete asynchronously across processes.
+        if self.activate(target) and self._wait_for_foreground(target, .09):
             return
         if not self.modifier_down():
             # Microsoft documents Alt as releasing the shell's foreground lock.
+            self.send(self.key(0x12))
             try:
-                self.send(self.key(0x12))
-                if self.activate(target):
-                    return
+                deadline = time.monotonic() + .06
+                while not self.key_state(0x12) & 0x8000 and time.monotonic() < deadline:
+                    time.sleep(.01)
+                self.activate(target)
             finally:
                 self.send(self.key(0x12, True))
+            if self._wait_for_foreground(target, .12):
+                return
         raise OSError("Windows did not allow the target window to take focus.")
 
     def start_brightness(self, step):
-        if self.brightness is not None:
-            return False
         if step not in (-10, 10):
             raise ValueError("Unexpected brightness step.")
-        command = BRIGHTNESS_SCRIPT.replace("STEP", str(step))
-        self.brightness = subprocess.Popen(
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        )
+        if self.brightness_pending is not None or self.brightness_blocked == step:
+            return False
+        if self.brightness is None:
+            self.brightness = subprocess.Popen(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", BRIGHTNESS_SCRIPT],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            self.brightness_results = Queue()
+            Thread(target=read_brightness_results, args=(self.brightness.stdout, self.brightness_results),
+                   daemon=True).start()
+        try:
+            self.brightness.stdin.write(f"{step}\n")
+            self.brightness.stdin.flush()
+        except OSError:
+            self.close()
+            self.brightness_blocked = step
+            raise OSError("The Windows brightness worker stopped responding.") from None
+        self.brightness_pending = step
         self.brightness_started = time.monotonic()
         return True
 
     def poll_brightness(self):
-        if self.brightness is None:
+        if self.brightness_pending is None:
             return None
-        if self.brightness.poll() is None:
-            if time.monotonic() - self.brightness_started < 8:
+        step = self.brightness_pending
+        try:
+            result = self.brightness_results.get_nowait()
+        except Empty:
+            if self.brightness.poll() is None and time.monotonic() - self.brightness_started < 8:
                 return None
             self.close()
+            self.brightness_blocked = step
             raise OSError("The display brightness request timed out.")
-        process, self.brightness = self.brightness, None
-        output, error = process.communicate()
-        if process.returncode or not output.strip().isdecimal():
-            raise OSError("Windows brightness control is unavailable for this display. " + error.strip())
-        return int(output.strip())
+        self.brightness_pending = None
+        status, _, value = result.partition(":")
+        if status not in ("VALUE", "LIMIT") or not value.isdecimal():
+            self.close()
+            self.brightness_blocked = step
+            raise OSError("Windows brightness control is unavailable for this display. " + (value or result))
+        if status == "LIMIT":
+            self.brightness_blocked = step
+        return int(value)
+
+    def stop_brightness(self):
+        """Cancel an outstanding step and unblock a future hold at a limit."""
+        if self.brightness_pending is not None:
+            self.close()
+        self.brightness_blocked = None
 
     def close(self):
+        self.brightness_pending = self.brightness_blocked = None
+        self.brightness_results = None
         if self.brightness is not None:
             process, self.brightness = self.brightness, None
             if process.poll() is None:
-                process.kill()
-            process.communicate()
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
+            process.stdin.close()

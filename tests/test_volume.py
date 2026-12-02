@@ -79,6 +79,18 @@ class VolumeGestureTests(unittest.TestCase):
         for left, right in zip([0.5] + self.backend.writes, self.backend.writes):
             self.assertLessEqual(abs(right - left), 0.081)
 
+    def test_pinch_while_repositioning_and_sideways_drag_do_not_change_volume(self):
+        for index in range(10):
+            self.sample(index / 10, index * 12)
+        self.assertEqual(self.control.state, "HOLD")
+        self.assertEqual(self.backend.writes, [])
+        self.control.reset()
+        self.engage(1.0)
+        for i in range(5):
+            sideways = [[x + 24 * i, y + 2 * i] for x, y in hand()]
+            self.control.update(sideways, 1.5 + .08 * i, 500)
+        self.assertEqual(self.backend.writes, [])
+
     def test_release_and_tracking_loss_require_new_hold(self):
         self.engage()
         self.sample(0.5, y=-30)

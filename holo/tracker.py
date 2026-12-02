@@ -48,11 +48,12 @@ class HandResult:
         self.label = label
 
 class HandTracker:
-    def __init__(self, model_dir, log=print, complexity=0):
+    def __init__(self, model_dir, log=print, complexity=0, max_width=480):
         self.log = log
         self.backend = None
         self._legacy = None
         self._task = None
+        self.max_width = max_width
         import mediapipe as mp
         self.mp = mp
         if hasattr(mp, "solutions") and hasattr(mp.solutions, "hands"):
@@ -87,8 +88,8 @@ class HandTracker:
 
     def process(self, bgr, ts_ms):
         h, w = bgr.shape[:2]
-        if w > 480:
-            bgr = cv2.resize(bgr, (480, int(h * 480 / w)), interpolation=cv2.INTER_AREA)
+        if w > self.max_width:
+            bgr = cv2.resize(bgr, (self.max_width, int(h * self.max_width / w)), interpolation=cv2.INTER_AREA)
         rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
         if self._legacy is not None:
             rgb.flags.writeable = False
@@ -131,6 +132,7 @@ class AsyncTracker:
         self.cv = threading.Condition()
         self.frame, self.ts, self.res, self.seq, self.run = None, 0, None, 0, True
         self.mirror = self.result_mirrored = False
+        self.result_timestamp = 0.
         self.samples = deque(maxlen=32) if keep_samples else None
         self.thread = threading.Thread(target=self._loop, daemon=True)
         self.thread.start()
@@ -157,6 +159,7 @@ class AsyncTracker:
             with self.cv:
                 self.res = r
                 self.result_mirrored = mirror
+                self.result_timestamp = ts / 1000.
                 if self.samples is not None:
                     self.samples.append(HandSample(ts/1000., r, mirror))
                 self.seq += 1
@@ -165,6 +168,10 @@ class AsyncTracker:
     def latest(self):
         with self.cv:
             return self.res, self.seq
+
+    def latest_timed(self):
+        with self.cv:
+            return self.res, self.seq, self.result_timestamp
 
     def take_samples(self, mirror):
         with self.cv:
