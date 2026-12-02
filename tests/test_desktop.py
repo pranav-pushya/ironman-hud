@@ -87,6 +87,13 @@ class DesktopGestureTests(unittest.TestCase):
         self.feed("PEACE", 8)
         self.assertEqual(self.feed("OPEN", 13, scale=lambda i: 1 + .08 * i), [("minimize", None)])
 
+    def test_pointer_is_clutched_and_does_not_jump_on_reentry(self):
+        self.assertEqual(self.feed("POINT", 3), [])
+        moved = self.feed("POINT", 8, motion=lambda i: 4 * i)
+        self.assertTrue(moved)
+        self.assertTrue(all(name == "pointer" and delta[0] > 0 for name, delta in moved))
+        self.assertEqual(self.feed(None, 4), [])
+        self.assertEqual(self.feed("POINT", 4, motion=lambda i: -130), [])
 
 
 class WindowSwitchTests(unittest.TestCase):
