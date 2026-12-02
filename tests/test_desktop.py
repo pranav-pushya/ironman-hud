@@ -107,3 +107,16 @@ class WindowSwitchTests(unittest.TestCase):
         for direction in (1, 1, -1):
             backend.switch(direction)
         self.assertEqual([call.args[0] for call in backend.activate.call_args_list], [2, 3, 2])
+
+    def test_apps_skip_other_windows_from_same_program(self):
+        backend = WindowsDesktop.__new__(WindowsDesktop)
+        backend.window_order, backend.app_order = [], []
+        backend.foreground = Mock(return_value=1)
+        backend._windows = Mock(return_value=[1, 2, 3])
+        backend._app_key = lambda hwnd: "editor" if hwnd in (1, 2) else "browser"
+        backend.is_minimized = Mock(return_value=True)
+        backend.show_window = Mock(return_value=True)
+        backend.activate = Mock(return_value=True)
+        backend.switch(1, apps=True)
+        backend.show_window.assert_called_once_with(3, 9)
+        backend.activate.assert_called_once_with(3)
