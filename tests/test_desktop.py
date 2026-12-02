@@ -59,6 +59,14 @@ class DesktopGestureTests(unittest.TestCase):
         self.feed("PEACE", 8)
         self.assertEqual(self.feed("FIST", 27), [("mute", None)])
 
+    def test_thumb_direction_does_not_mute_and_desktop_can_be_disabled(self):
+        self.assertEqual(self.feed("UP", 20, desktop=False), [])
+        self.feed("PEACE", 8)
+        self.assertEqual(self.feed("UP", 20), [("brightness", 10)])
+        self.feed("PEACE", 8)
+        self.assertEqual(self.feed("DOWN", 20), [("brightness", -10)])
+        self.feed("PEACE", 8)
+        self.assertEqual(self.feed("FIST", 30, mute=False), [])
 
 
 
