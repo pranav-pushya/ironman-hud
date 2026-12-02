@@ -36,6 +36,9 @@ class WindowsVolume:
     def get_mute(self):
         return bool(self._endpoint.GetMute())
 
+    def set_mute(self, muted):
+        self._endpoint.SetMute(int(muted), None)
+
     def set_level(self, level):
         # Preserve the user's mute setting; this controls the volume slider only.
         self._endpoint.SetMasterVolumeLevelScalar(clamp(level), None)
@@ -68,6 +71,14 @@ class PinchVolumeControl:
     def toggle(self):
         self.enabled = not self.enabled
         self.reset()
+
+    def toggle_mute(self):
+        self.backend.refresh()
+        muted = not self.backend.get_mute()
+        self.backend.set_mute(muted)
+        self.muted = muted
+        self.reset()
+        return muted
 
     def _fail(self, error):
         self.available = False

@@ -1,0 +1,69 @@
+import unittest
+from unittest.mock import Mock
+
+import numpy as np
+
+from holo.desktop_gestures import DesktopGestures
+from holo.windows_desktop import WindowsDesktop
+
+
+def hand(pose):
+    points = np.full((21, 2), (240., 300.))
+    fingers = {
+        "FIST": (), "UP": (), "DOWN": (), "OPEN": (8, 12, 16, 20),
+        "THREE": (8, 12, 16), "PEACE": (8, 12), "POINT": (8,),
+        "LEFT": (8,), "RIGHT": (8,), "VOLUME": (8,),
+    }[pose]
+    for base, pip, tip, x in ((5, 6, 8, 211), (9, 10, 12, 232),
+                              (13, 14, 16, 254), (17, 18, 20, 272)):
+        points[base] = (x, 225)
+        points[pip] = (x, 194)
+        points[tip] = (x, 151 if tip in fingers else 231)
+    points[2], points[3], points[4] = (187, 268), (188, 243), (214, 234)
+    if pose == "OPEN":
+        points[4] = (165, 222)
+    elif pose == "UP":
+        points[3], points[4] = (188, 234), (188, 212)
+    elif pose == "DOWN":
+        points[3], points[4] = (188, 298), (188, 324)
+    elif pose in ("LEFT", "RIGHT", "VOLUME"):
+        tip = {"LEFT": 12, "RIGHT": 16, "VOLUME": 8}[pose]
+        points[tip, 1] = 170
+        points[4] = points[tip] + (1, 0)
+    return points
+
+
+class DesktopGestureTests(unittest.TestCase):
+    def setUp(self):
+        self.control = DesktopGestures()
+        self.now = 0.
+
+    def feed(self, pose, frames, *, desktop=True, mute=True, motion=lambda i: 0, scale=lambda i: 1):
+        commands = []
+        for frame in range(frames):
+            points = None if pose is None else hand(pose)
+            if points is not None:
+                center = np.mean(points[[0, 5, 9, 13, 17]], axis=0)
+                points = center + (points - center) * scale(frame) + (motion(frame), 0)
+            _, command = self.control.update(points, self.now, 640, 480, desktop=desktop, mute=mute)
+            self.now += .05
+            if command:
+                commands.append((command.name, command.value))
+        return commands
+
+    def test_fist_mutes_once_and_requires_release_after_tracking_loss(self):
+        self.assertEqual(self.feed("FIST", 19, desktop=False), [])
+        self.assertEqual(self.feed("FIST", 25, desktop=False), [("mute", None)])
+        self.feed(None, 12)
+        self.assertEqual(self.feed("FIST", 30), [])
+        self.feed("PEACE", 8)
+        self.assertEqual(self.feed("FIST", 27), [("mute", None)])
+
+
+
+
+
+
+
+class WindowSwitchTests(unittest.TestCase):
+    pass

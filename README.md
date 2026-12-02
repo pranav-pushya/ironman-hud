@@ -152,9 +152,32 @@ whether a particular app responds.
 Use `--no-media` to disable this gesture. Use `--no-volume --no-media` for a
 visual-only HUD. Prerecorded video processing sends no media commands.
 
+## Windows desktop gestures
+
+Double-click `run-desktop.bat` to enable these gestures in the background, or
+press **D** in the webcam HUD to toggle desktop controls. The regular background
+launcher also accepts `--desktop`. Pinch volume, fist mute and peace-sign
+playback work in the regular launchers.
+
+| Gesture | What it does |
+| --- | --- |
+| Closed fist for 1 second | Toggle Windows mute |
+| Thumbs up or down for about ⅔ second | Raise or lower screen brightness by about 10 percentage points |
+| Point with your index finger and move | Move the pointer relative to where it is. Lower your finger to reposition your hand. |
+| Touch thumb to middle fingertip | Left-click. Keep the pinch away from your palm and hold briefly. |
+| Touch thumb to ring fingertip | Right-click with the same brief hold |
+| Open palm, swipe left or right | Switch between running apps, grouped by their executable |
+| Open palm, push toward the webcam | Minimize the foreground window. Keep your palm facing the camera and centered as you push. |
+| Raise index, middle and ring fingers and hold still | Open Windows Task View after about 0.85 seconds |
+| Raise the same three fingers and swipe left or right | Cycle individual windows, including multiple windows of the same app |
+
+Return to a neutral hand pose briefly between commands. Brightness uses the
+display's Windows brightness interface, typically available on a laptop's
+built-in panel. Keep the app running to use gestures over other apps.
+
 ## Keys
 
-`Q` / `Esc` quit | `V` volume gestures on/off | `H` HUD on/off | `L` joint circles | `E` extras | `M` mirror | `F` flip-check reverse | `S` screenshot (saved to `captures/`)
+`Q` / `Esc` quit | `D` desktop gestures on/off | `V` volume and mute gestures on/off | `H` HUD on/off | `L` joint circles | `E` extras | `M` mirror | `F` flip-check reverse | `S` screenshot (saved to `captures/`)
 
 ## Options
 
@@ -162,7 +185,8 @@ visual-only HUD. Prerecorded video processing sends no media commands.
 - `python main.py --quality 1` more accurate but slower hand model
 - `python main.py --video clip.mp4 --out result.mp4` render a video file without a webcam
 - `--show`, `--no-mirror`, `--width`, `--height`
-- `--background` webcam volume control without the HUD window
+- `--background` webcam gestures without the HUD window
+- `--desktop` enable mouse, window and brightness gestures
 - `--no-volume` disable system volume control
 - `--no-media` disable peace-sign play/pause control
 

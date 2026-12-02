@@ -23,6 +23,8 @@ from holo.hud import HandHUD
 from holo.tracker import HandTracker, OneEuro, AsyncTracker
 from holo.volume import WindowsVolume, PinchVolumeControl, draw_volume_panel
 from holo.media import WindowsMedia, PeaceMediaControl
+from holo.desktop_gestures import DesktopGestures
+from holo.windows_desktop import WindowsDesktop
 
 class Camera:
 
@@ -107,6 +109,33 @@ def splash(win, w, h, msg, p):
     if win:
         win.show(img)
 
+
+def desktop_action(action, desktop, volume):
+    """Run one action and return any feedback to show in the overlay."""
+    if action.name == "mute":
+        muted = volume.toggle_mute()
+        return ("Muted" if muted else "Unmuted", "Windows audio")
+    if action.name == "brightness":
+        desktop.start_brightness(action.value)
+    elif action.name == "pointer":
+        desktop.move_pointer(action.value)
+    elif action.name in ("left_click", "right_click"):
+        right = action.name == "right_click"
+        desktop.click(right=right)
+        return ("Right click" if right else "Left click", "Mouse")
+    elif action.name in ("switch_apps", "switch_windows"):
+        apps = action.name == "switch_apps"
+        desktop.switch(action.value, apps=apps)
+        return ("Switched app" if apps else "Switched window", "Windows desktop")
+    elif action.name == "minimize":
+        desktop.minimize()
+        return ("Window minimized", "Windows desktop")
+    elif action.name == "task_view":
+        desktop.task_view()
+        return ("Task View", "Windows desktop")
+    return None
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--camera", type=int, default=0)
@@ -119,9 +148,10 @@ def main():
     ap.add_argument("--no-mirror", action="store_true", help="do not mirror the webcam image")
     ap.add_argument("--max-frames", type=int, default=0)
     ap.add_argument("--dump-frames", type=str, default="", help="comma list of frame indexes to save as PNG")
-    ap.add_argument("--background", action="store_true", help="run webcam volume/media gestures without a HUD window; Ctrl+C stops")
+    ap.add_argument("--background", action="store_true", help="run webcam gestures without a HUD window; Ctrl+C stops")
     ap.add_argument("--no-volume", action="store_true", help="disable system volume control")
     ap.add_argument("--no-media", action="store_true", help="disable peace-sign play/pause gestures")
+    ap.add_argument("--desktop", action="store_true", help="enable desktop gestures for mouse, windows and brightness")
     ap.add_argument("--no-helmet-sound", action="store_true", help="mute the live helmet movement sounds")
     ap.add_argument("--no-helmet-voice", action="store_true", help="leave the microphone off in live helmet mode")
     modes = ap.add_mutually_exclusive_group()
@@ -134,8 +164,8 @@ def main():
     args = ap.parse_args()
     if args.background and (args.helmet_preview or args.helmet):
         ap.error("helmet modes need video output or the HUD window")
-    if args.background and (args.video or args.out or args.show or (args.no_volume and args.no_media)):
-        ap.error("--background requires webcam gestures; omit video/output options and enable volume or media control")
+    if args.background and (args.video or args.out or args.show or (args.no_volume and args.no_media and not args.desktop)):
+        ap.error("--background requires webcam gestures; omit video/output options and enable volume, media or desktop control")
 
     live = args.video is None
     headless = args.background or (bool(args.out) and not args.show)
@@ -155,7 +185,16 @@ def main():
             print("Volume gestures ON: pinch thumb + index for a moment, then move up/down. Release to stop.", flush=True)
         except Exception as error:
             print("[WARNING] Volume control unavailable: %s\nRun run.bat to install audio dependencies." % error, flush=True)
-    if args.background and volume is None and media is None:
+    desktop = None
+    desktop_enabled = False
+    if live and (args.desktop or not headless):
+        try:
+            desktop = WindowsDesktop()
+            desktop_enabled = args.desktop
+            print("Desktop gestures ON." if desktop_enabled else "Press D in the HUD to enable desktop gestures.", flush=True)
+        except OSError as error:
+            print("[WARNING] Desktop control unavailable:", error, flush=True)
+    if args.background and volume is None and media is None and not desktop_enabled:
         return 1
     if args.background:
         print("Background mode: webcam stays active. Press Ctrl+C in this console to stop.", flush=True)
@@ -187,6 +226,7 @@ def main():
 
     comp, hud = (None, None) if args.background else (Compositor(W, H), HandHUD(W, H))
     filt, rec = OneEuro(), GestureRecognizer()
+    desktop_gestures = DesktopGestures() if volume or desktop else None
     interactive_helmet = args.helmet and live and not headless
     atr = AsyncTracker(tracker, keep_samples=interactive_helmet) if live else None
     writer = None
@@ -200,10 +240,11 @@ def main():
     lost_since, present, grace = None, False, 0.4
     target = shown = m = None
     conf, last_seq, n = 0.0, -1, 0
+    last_camera_frame = None
     from collections import deque
     lab_hist, face_inv = deque(maxlen=15), False
     overlay = None
-    if volume or media:
+    if volume or media or desktop:
         try:
             from holo.volume_overlay import VolumeOverlay
             overlay = VolumeOverlay()
@@ -238,6 +279,7 @@ def main():
             ok, frame = src.read()
             if not ok or frame is None:
                 break
+            camera_frame = frame
             if frame.shape[1] != W or frame.shape[0] != H:
                 frame = cv2.resize(frame, (W, H), interpolation=cv2.INTER_AREA)
             raw = frame
@@ -253,22 +295,51 @@ def main():
                 media.tick(now)
             if overlay:
                 overlay.tick(now)
+            notice = None
+            if desktop:
+                try:
+                    brightness = desktop.poll_brightness()
+                    if brightness is not None:
+                        notice = ("Brightness %d%%" % brightness, "Screen")
+                except OSError as error:
+                    print("[WARNING]", error, flush=True)
+                    notice = ("Brightness unavailable", "This display is not controllable")
 
             hand_samples = ()
             if interactive_helmet:
                 res, seq, hand_samples = atr.take_samples(mirror)
             elif live:
-                atr.submit(frame, int(now * 1000))
+                if camera_frame is not last_camera_frame:
+                    atr.submit(frame, int(now * 1000))
+                    last_camera_frame = camera_frame
                 res, seq = atr.latest()
             else:
                 res, seq = tracker.process(frame, int(t * 1000)), n
             if seq != last_seq:
                 last_seq = seq
                 points = res.lm * np.array([W, H], np.float32) if res is not None and res.score >= 0.55 else None
+                click_pose = False
+                if desktop_gestures:
+                    # Match physical movement even when the HUD view is unmirrored.
+                    controls = points
+                    if points is not None and not mirror:
+                        controls = points.copy()
+                        controls[:, 0] = W - controls[:, 0]
+                    pose, action = desktop_gestures.update(
+                        controls, now, W, H, desktop=desktop_enabled,
+                        mute=bool(volume and volume.enabled and volume.available),
+                    )
+                    click_pose = desktop_enabled and pose in ("LEFT_CLICK", "RIGHT_CLICK")
+                    if action:
+                        try:
+                            notice = desktop_action(action, desktop, volume) or notice
+                        except (OSError, RuntimeError) as error:
+                            print("[WARNING] Desktop gesture:", error, flush=True)
+                            notice = ("Action unavailable", "See console for details")
                 if volume:
                     # Only fresh, confident landmarks may change system volume.
                     # HUD grace/smoothing must never prolong a lost gesture.
-                    increasing = volume.update(points, now, H)
+                    increasing = volume.update(None if click_pose else points, now, H)
                     if overlay and increasing is not None:
                         try:
                             overlay.show(volume.level, increasing, volume.muted, now)
@@ -276,13 +347,8 @@ def main():
                             print("Volume overlay unavailable:", error, flush=True)
                             overlay.close()
                             overlay = None
-                if media and media.update(points, now) and overlay:
-                    try:
-                        overlay.show_media(now)
-                    except OSError as error:
-                        print("Media overlay unavailable:", error, flush=True)
-                        overlay.close()
-                        overlay = None
+                if media and media.update(None if click_pose else points, now):
+                    notice = ("Play / pause", "Media command sent")
                 if res is not None:
                     lost_since, present = None, True
                     target = filt(res.lm * np.array([W, H], np.float32), t)
@@ -299,6 +365,13 @@ def main():
                         shown = target.copy()
                 elif lost_since is None:
                     lost_since = t
+            if notice and overlay:
+                try:
+                    overlay.show_notice(*notice, now)
+                except OSError as error:
+                    print("Gesture overlay unavailable:", error, flush=True)
+                    overlay.close()
+                    overlay = None
             if present and lost_since is not None and t - lost_since > grace:
                 present, shown = False, None
                 filt.reset()
@@ -353,6 +426,10 @@ def main():
                     print("Saved", p)
                 elif k in (ord("v"), ord("V")) and volume:
                     volume.toggle()
+                elif k in (ord("d"), ord("D")) and desktop:
+                    desktop_enabled = not desktop_enabled
+                    desktop_gestures.reset()
+                    print("Desktop gestures %s." % ("ON" if desktop_enabled else "OFF"), flush=True)
             n += 1
             fps += (1.0 / max(1e-4, time.perf_counter() - last) - fps) * 0.1
             last = time.perf_counter()
@@ -363,6 +440,8 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        if desktop:
+            desktop.close()
         if interactive_helmet:
             src.on_frame = None
         if fitted:

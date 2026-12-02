@@ -72,11 +72,14 @@ class VolumeOverlay:
         self._display(image, now)
 
     def show_media(self, now):
+        self.show_notice('Play / pause', 'Media command sent', now)
+
+    def show_notice(self, title, detail, now):
         image = Image.new('RGB', (self.width, self.height))
         draw = ImageDraw.Draw(image)
         draw.rounded_rectangle((0, 0, 319, 79), 16, fill='#101c24', outline='#416775')
-        draw.text((20, 25), 'Play / pause', font=self.number_font, fill='#39dcf1', anchor='lm')
-        draw.text((20, 57), 'Media command sent', font=self.label_font, fill='#ecf5f7', anchor='lm')
+        draw.text((20, 25), title, font=self.number_font, fill='#39dcf1', anchor='lm')
+        draw.text((20, 57), detail, font=self.label_font, fill='#ecf5f7', anchor='lm')
         self._display(image, now)
 
     def _display(self, image, now):
