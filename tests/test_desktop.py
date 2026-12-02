@@ -81,6 +81,11 @@ class DesktopGestureTests(unittest.TestCase):
         self.feed("PEACE", 8)
         self.assertEqual(self.feed("THREE", 25), [("task_view", None)])
 
+    def test_open_palm_distinguishes_swipe_from_approach(self):
+        self.assertEqual(self.feed("OPEN", 25), [])
+        self.assertEqual(self.feed("OPEN", 13, motion=lambda i: 17 * i), [("switch_apps", 1)])
+        self.feed("PEACE", 8)
+        self.assertEqual(self.feed("OPEN", 13, scale=lambda i: 1 + .08 * i), [("minimize", None)])
 
 
 
