@@ -97,4 +97,13 @@ class DesktopGestureTests(unittest.TestCase):
 
 
 class WindowSwitchTests(unittest.TestCase):
-    pass
+    def test_windows_remain_in_order_and_reverse_swipe_returns(self):
+        backend = WindowsDesktop.__new__(WindowsDesktop)
+        backend.window_order, backend.app_order = [], []
+        backend.foreground = Mock(side_effect=[1, 2, 3])
+        backend._windows = Mock(side_effect=[[1, 2, 3], [2, 1, 3], [3, 2, 1]])
+        backend.is_minimized = Mock(return_value=False)
+        backend.activate = Mock(return_value=True)
+        for direction in (1, 1, -1):
+            backend.switch(direction)
+        self.assertEqual([call.args[0] for call in backend.activate.call_args_list], [2, 3, 2])
