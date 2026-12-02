@@ -75,6 +75,11 @@ class DesktopGestureTests(unittest.TestCase):
         self.feed("PEACE", 8)
         self.assertEqual(self.feed("VOLUME", 25), [])
 
+    def test_swipe_and_hold_trigger_different_three_finger_actions(self):
+        self.assertEqual(self.feed("THREE", 12, motion=lambda i: -18 * i), [("switch_windows", -1)])
+        self.assertEqual(self.feed("THREE", 25), [])
+        self.feed("PEACE", 8)
+        self.assertEqual(self.feed("THREE", 25), [("task_view", None)])
 
 
 
